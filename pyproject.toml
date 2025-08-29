@@ -8,4 +8,11 @@ dependencies = [
     "polars>=1.32.3",
     "click>=8.0.0",
     "fsspec>=2025.7.0",
+    "requests>=2.32.5",
+    "aiohttp>=3.12.15",
+    "tqdm>=4.67.1",
+    "rich>=14.1.0",
+    "tldextract>=5.3.0",
+    "idna>=3.10",
+    "s3fs>=2025.7.0",
 ]
