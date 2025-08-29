@@ -1,0 +1,507 @@
+{
+    "Container": {
+        "Filename": "CC-MAIN-20250802220907-20250803010907-00000.warc.gz",
+        "Compressed": true,
+        "Offset": "3140",
+        "Gzip-Metadata": {
+            "Deflate-Length": "7196",
+            "Header-Length": "10",
+            "Footer-Length": "8",
+            "Inflated-CRC": "1927206428",
+            "Inflated-Length": "21773"
+        }
+    },
+    "Envelope": {
+        "Payload-Metadata": {
+            "Actual-Content-Type": "application/http; msgtype=response",
+            "HTTP-Response-Metadata": {
+                "Response-Message": {
+                    "Status": "200",
+                    "Version": "HTTP/1.1",
+                    "Reason": "OK"
+                },
+                "Headers-Length": "670",
+                "Headers": {
+                    "Date": "Sat, 02 Aug 2025 23:06:24 GMT",
+                    "Content-Type": "text/html",
+                    "X-Crawler-Transfer-Encoding": "chunked",
+                    "Connection": "keep-alive",
+                    "Server": "cloudflare",
+                    "Last-Modified": "Sat, 19 Jul 2025 10:37:07 GMT",
+                    "Nel": "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}",
+                    "Vary": "Accept-Encoding",
+                    "Report-To": "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s=i8uBLb8mQWC48d0TRaPbTN9cA9yNyVY0wL%2FnQWDQ10u01%2F%2FWbx85moAo0fpvVUpUvZnqKdVFNUgmJZYF0D3Y5EOtcyMU38yJXZpQ8g%3D%3D\"}]}",
+                    "Cf-Cache-Status": "DYNAMIC",
+                    "X-Crawler-Content-Encoding": "br",
+                    "CF-RAY": "969139bdbf9581eb-IAD",
+                    "alt-svc": "h3=\":443\"; ma=86400",
+                    "Content-Length": "20460"
+                },
+                "HTML-Metadata": {
+                    "Head": {
+                        "Metas": [
+                            {
+                                "content": "text/html; charset=utf-8",
+                                "http-equiv": "Content-Type"
+                            },
+                            {
+                                "name": "renderer",
+                                "content": "webkit"
+                            },
+                            {
+                                "name": "viewport",
+                                "content": "width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no"
+                            },
+                            {
+                                "name": "robots",
+                                "content": "index, follow"
+                            },
+                            {
+                                "name": "keywords",
+                                "content": "产品分类四"
+                            },
+                            {
+                                "name": "description",
+                                "content": "　开篇：ETF市场的快速发展与投资选择困扰 在当今金融市场中，交易所交易基金（ETF）已经成为投资者配置资产、实现分散投资的重要工具。随着ETF产品的数量不断"
+                            },
+                            {
+                                "content": "no-transform",
+                                "http-equiv": "Cache-Control"
+                            },
+                            {
+                                "content": "no-siteapp",
+                                "http-equiv": "Cache-Control"
+                            },
+                            {
+                                "name": "applicable-device",
+                                "content": "pc,mobile"
+                            },
+                            {
+                                "content": "format=xhtml;url=http://m.010ganji.com/html/yingjianchanpin/chanpinfenleisi/150.html",
+                                "http-equiv": "mobile-agent"
+                            }
+                        ],
+                        "Title": "ETF选择困难？易方达基金划分四大类助您轻松投资！_",
+                        "Link": [
+                            {
+                                "path": "LINK@/href",
+                                "url": "/favicon.ico",
+                                "rel": "shortcut icon"
+                            },
+                            {
+                                "path": "LINK@/href",
+                                "url": "/template/pc/skin/css/style.css",
+                                "rel": "stylesheet"
+                            },
+                            {
+                                "path": "LINK@/href",
+                                "url": "/template/pc/skin/css/css.css",
+                                "rel": "stylesheet"
+                            },
+                            {
+                                "path": "LINK@/href",
+                                "url": "/favicon.ico",
+                                "rel": "shortcut icon",
+                                "type": "image/x-icon"
+                            }
+                        ],
+                        "Scripts": [
+                            {
+                                "path": "SCRIPT@/src",
+                                "url": "/template/pc/skin/js/jquery-3.7.0.min.js"
+                            },
+                            {
+                                "path": "SCRIPT@/src",
+                                "url": "/template/pc/skin/js/jquery.superslide.2.1.1.js",
+                                "type": "text/javascript"
+                            },
+                            {
+                                "path": "SCRIPT@/src",
+                                "url": "/template/pc/skin/js/anim.js"
+                            },
+                            {
+                                "path": "SCRIPT@/src",
+                                "url": "/template/pc/skin/js/public.js"
+                            },
+                            {
+                                "path": "SCRIPT@/src",
+                                "url": "/template/pc/skin/js/foot.js"
+                            }
+                        ]
+                    },
+                    "Links": [
+                        {
+                            "path": "IMG@/src",
+                            "url": "/uploads/allimg/20250516/1-2505161GH4W0.png",
+                            "alt": ""
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "http://www.giftsbhz.com"
+                        },
+                        {
+                            "path": "FORM@/action",
+                            "url": "/index.php?m=home&c=Search&a=lists",
+                            "target": "_blank",
+                            "method": "get"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "http://www.giftsbhz.com",
+                            "title": "首页",
+                            "text": "首页"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/",
+                            "text": "w88win优德"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleiyi/",
+                            "text": "产品分类一"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleier/",
+                            "text": "产品分类二"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleisan/",
+                            "text": "产品分类三"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleisi/",
+                            "text": "产品分类四"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/zhihuiyiliaojiejuefangan/",
+                            "text": "w88优德官网"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/zhihuiyiliaojiejuefangan/zhihuiyiliaojiejuefangan992/",
+                            "text": "智慧医疗解决方案"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/zhihuiyiliaojiejuefangan/zhihuiyingyetingjiejuefangan/",
+                            "text": "智慧营业厅解决方案"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/xiangguananli/",
+                            "text": "W88优德官方网站"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/xiangguananli/zhihuiyiliaoanli/",
+                            "text": "智慧医疗案例"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/xiangguananli/zhihuiyingyetinganli/",
+                            "text": "智慧营业厅案例"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/gongsidongtai/",
+                            "text": "w88优德中文版"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/zhaopinxinxi/",
+                            "text": "优德官网w88win苹果版"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/guanyuwomen/",
+                            "text": "关于我们"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/guanyuwomen/gongsijieshao/",
+                            "text": "公司介绍"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/guanyuwomen/rongyuzizhi/",
+                            "text": "荣誉资质"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/guanyuwomen/lianxiwomen/",
+                            "text": "联系我们"
+                        },
+                        {
+                            "path": "IMG@/src",
+                            "url": "/uploads/allimg/20250516/1-2505161GH4W0.png",
+                            "alt": ""
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "http://www.giftsbhz.com"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "javascript:void(0);",
+                            "text": "搜索"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "javascript:;",
+                            "text": "导航"
+                        },
+                        {
+                            "path": "FORM@/action",
+                            "url": "/index.php?m=home&c=Search&a=lists",
+                            "method": "get"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "http://www.giftsbhz.com",
+                            "text": "首页"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "javascript:;",
+                            "text": "w88win优德"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleiyi/",
+                            "text": "产品分类一"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleier/",
+                            "text": "产品分类二"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleisan/",
+                            "text": "产品分类三"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleisi/",
+                            "text": "产品分类四"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "javascript:;",
+                            "text": "w88优德官网"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/zhihuiyiliaojiejuefangan/zhihuiyiliaojiejuefangan992/",
+                            "text": "智慧医疗解决方案"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/zhihuiyiliaojiejuefangan/zhihuiyingyetingjiejuefangan/",
+                            "text": "智慧营业厅解决方案"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "javascript:;",
+                            "text": "W88优德官方网站"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/xiangguananli/zhihuiyiliaoanli/",
+                            "text": "智慧医疗案例"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/xiangguananli/zhihuiyingyetinganli/",
+                            "text": "智慧营业厅案例"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/gongsidongtai/",
+                            "text": "w88优德中文版"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/zhaopinxinxi/",
+                            "text": "优德官网w88win苹果版"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "javascript:;",
+                            "text": "关于我们"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/guanyuwomen/gongsijieshao/",
+                            "text": "公司介绍"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/guanyuwomen/rongyuzizhi/",
+                            "text": "荣誉资质"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/guanyuwomen/lianxiwomen/",
+                            "text": "联系我们"
+                        },
+                        {
+                            "path": "IMG@/src",
+                            "url": "/template/pc/skin/img/nav_bg2.png"
+                        },
+                        {
+                            "path": "IMG@/src",
+                            "url": "/template/pc/skin/img/banner20.jpg",
+                            "alt": ""
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleiyi/",
+                            "text": "产品分类一"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleier/",
+                            "text": "产品分类二"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleisan/",
+                            "text": "产品分类三"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleisi/",
+                            "text": "产品分类四"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleisi/132.html",
+                            "title": "垃圾分类龙头股票一览(A股垃圾分类四大龙头近日情势)",
+                            "text": "上一篇：垃圾分类龙头股票一览(A股垃圾分类四大龙头近日情势)"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleisi/151.html",
+                            "title": "日本黄色壹号视频久久 - 日本黄色壹号视频久久下载安卓版破解版V",
+                            "text": "下一篇：日本黄色壹号视频久久 - 日本黄色壹号视频久久下载安卓版破解版V"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/",
+                            "text": "w88win优德"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleiyi/",
+                            "text": "产品分类一"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleier/",
+                            "text": "产品分类二"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleisan/",
+                            "text": "产品分类三"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/yingjianchanpin/chanpinfenleisi/",
+                            "text": "产品分类四"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/zhihuiyiliaojiejuefangan/",
+                            "text": "w88优德官网"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/zhihuiyiliaojiejuefangan/zhihuiyiliaojiejuefangan992/",
+                            "text": "智慧医疗解决方案"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/zhihuiyiliaojiejuefangan/zhihuiyingyetingjiejuefangan/",
+                            "text": "智慧营业厅解决方案"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/xiangguananli/",
+                            "text": "W88优德官方网站"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/xiangguananli/zhihuiyiliaoanli/",
+                            "text": "智慧医疗案例"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/xiangguananli/zhihuiyingyetinganli/",
+                            "text": "智慧营业厅案例"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "/html/gongsidongtai/",
+                            "text": "w88优德中文版"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "tel:新利体育·luck18(中国)",
+                            "text": "新利体育·luck18(中国)"
+                        },
+                        {
+                            "path": "IMG@/src",
+                            "url": "/template/pc/skin/img/foot_bg1.png"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "http://wpa.qq.com/msgrd?v=3&site=&menu=yes&uin=1234567890",
+                            "target": "_blank"
+                        },
+                        {
+                            "path": "IMG@/src",
+                            "url": "/uploads/allimg/20220623/1-220623094K19B.jpg"
+                        },
+                        {
+                            "path": "A@/href",
+                            "url": "https://beian.miit.gov.cn/",
+                            "target": "_blank",
+                            "rel": "nofollow",
+                            "text": "粤IP886421"
+                        }
+                    ]
+                },
+                "Entity-Length": "20460",
+                "Entity-Digest": "sha1:2NHJ3KFDWOLBU4YES2XJNB4F2CLX7FZW",
+                "Entity-Trailing-Slop-Length": "0"
+            },
+            "Actual-Content-Length": "21130",
+            "Trailing-Slop-Length": "4",
+            "Block-Digest": "sha1:KWRL7YFWV37TZKSF6FHOC2PD2FEEWTKV"
+        },
+        "Format": "WARC/1.0",
+        "WARC-Header-Length": "639",
+        "WARC-Header-Metadata": {
+            "WARC-Type": "response",
+            "WARC-Date": "2025-08-02T23:06:24Z",
+            "WARC-Record-ID": "<urn:uuid:4b001100-08a0-4afc-8e35-634faf8c456d>",
+            "Content-Length": "21130",
+            "Content-Type": "application/http; msgtype=response",
+            "WARC-Warcinfo-ID": "<urn:uuid:526c37b2-f535-4015-b8dd-bfa8ebfcbc02>",
+            "WARC-Concurrent-To": "<urn:uuid:6021bff5-d623-498a-abcb-640c6a68c674>",
+            "WARC-IP-Address": "104.21.112.1",
+            "WARC-Target-URI": "http://010ganji.com/html/yingjianchanpin/chanpinfenleisi/150.html",
+            "WARC-Protocol": "http/1.1",
+            "WARC-Payload-Digest": "sha1:2NHJ3KFDWOLBU4YES2XJNB4F2CLX7FZW",
+            "WARC-Block-Digest": "sha1:KWRL7YFWV37TZKSF6FHOC2PD2FEEWTKV",
+            "WARC-Identified-Payload-Type": "text/html"
+        }
+    }
+}

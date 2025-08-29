@@ -82,15 +82,13 @@ def etld1(url: str | None) -> str | None:
 
 @dataclass
 class Counts:
-    pairs: int = 0
-    kept: int = 0
+    pages: int = 0
     skipped: int = 0
     emitted: int = 0
 
     def __add__(self, other: "Counts") -> "Counts":
         return Counts(
-            pairs=self.pairs + other.pairs,
-            kept=self.kept + other.kept,
+            pages=self.pages + other.pages,
             skipped=self.skipped + other.skipped,
             emitted=self.emitted + other.emitted,
         )
@@ -124,16 +122,16 @@ class MapperWorker:
         return self.counts
 
     def _process_wat_records(self, wat_path: str) -> None:
-        for i, raw in enumerate(iter_wat_records(wat_path)):
-            self.counts.pairs += 1
+        for raw in iter_wat_records(wat_path):
+            if not raw.startswith(b'{'):
+                continue
 
             try:
+                self.counts.pages += 1
                 self._process_wat_record(raw)
                 if self.counts.emitted and (self.counts.emitted % self.flush_every == 0):
                     self._flush_writers()
-
-            except Exception as e:
-                log.error(f"Error processing record {i} in {wat_path}: {e}")
+            except:
                 self.counts.skipped += 1
 
     def _process_wat_record(self, raw: bytes) -> None:
@@ -149,6 +147,7 @@ class MapperWorker:
 
         links = (
             rec.get("Envelope", {})
+            .get("Payload-Metadata", {})
             .get("HTTP-Response-Metadata", {})
             .get("HTML-Metadata", {})
             .get("Links", [])
@@ -160,7 +159,6 @@ class MapperWorker:
                 continue
             if tgt_dom == src_dom:
                 continue  # same domain, skip
-            self.counts.kept += 1
             w = self._get_writer(tgt_dom)
             # CSV line: target,from,1
             line = f"{tgt_dom},{src_dom},1\n".encode("utf-8")
@@ -206,7 +204,6 @@ class MapperWorker:
 
 def map(
         wat_paths: str,
-        out: Path,
         tmp: Path,
         shards: int,
         workers: int,
@@ -232,7 +229,7 @@ def map(
             res = fut.result()
             all_stats += res
             if i % 50 == 0 or i == len(futs):
-                log.info(f"[map] {i}/{len(futs)} {all_stats=}")
+                log.info(f"[map] {i}/{len(futs)} {all_stats}")
 
 
 def reduce(
@@ -249,7 +246,7 @@ def reduce(
 @click.command()
 @click.option('--wat-paths', required=True, help='s3://...wat.paths or .gz')
 @click.option('--out', required=True, type=click.Path(), help='Output directory')
-@click.option('--tmp', default=Path('/tmp'), type=click.Path(), help='Temporary directory')
+@click.option('--tmp', default=Path('/tmp/domres'), type=click.Path(), help='Temporary directory')
 @click.option('--shards', default=256, type=int, help='Number of shards (default: 256)')
 @click.option('--phase', default='all', type=click.Choice(['all', 'map', 'reduce']), help='Phase to run')
 @click.option('--workers', default=max(1, mp.cpu_count() // 2), type=int, help='Number of workers (default: half of CPU cores)')
@@ -268,7 +265,7 @@ def main(
     """Domain resurrect CLI tool."""
 
     if phase in ('all', 'map'):
-        map(wat_paths, out, tmp, shards, workers, limit, prefix)
+        map(wat_paths, tmp, shards, workers, limit, prefix)
     if phase in ('all', 'reduce'):
         reduce(out, tmp, shards, workers, limit)
 
