@@ -17,6 +17,7 @@ import os
 from rich.logging import RichHandler
 import fsspec
 import idna
+import polars as pl
 import tldextract
 
 
@@ -81,13 +82,13 @@ def etld1(url: str | None) -> str | None:
 
 
 @dataclass
-class Counts:
+class MapCounts:
     pages: int = 0
     skipped: int = 0
     emitted: int = 0
 
-    def __add__(self, other: "Counts") -> "Counts":
-        return Counts(
+    def __add__(self, other: "MapCounts") -> "MapCounts":
+        return MapCounts(
             pages=self.pages + other.pages,
             skipped=self.skipped + other.skipped,
             emitted=self.emitted + other.emitted,
@@ -109,9 +110,9 @@ class MapperWorker:
         # Open gzip writers lazily
         self.writers: dict[int, gzip.GzipFile] = {}
         self.buffers: dict[int, io.BufferedWriter] = {}
-        self.counts = Counts()
+        self.counts = MapCounts()
 
-    def run(self, wat_path: str) -> Counts:
+    def run(self, wat_path: str) -> MapCounts:
         os.makedirs(self.root, exist_ok=True)
 
         try:
@@ -202,6 +203,60 @@ class MapperWorker:
                 log.error(f"Error flushing {buf}: {e}")
 
 
+@dataclass
+class ReduceCounts:
+    rows: int = 0
+    files: int = 0
+
+    def __add__(self, other: "ReduceCounts") -> "ReduceCounts":
+        return ReduceCounts(
+            rows=self.rows + other.rows,
+            files=self.files + other.files,
+        )
+
+
+class ReducerWorker:
+
+    def __init__(self, tmp_dir: Path, out_dir: Path):
+        self.tmp_dir = tmp_dir
+        self.out_dir = out_dir
+
+    def run(self, shard_idx: int) -> ReduceCounts:
+        # Implement the reduce logic here
+        files = sorted(
+            self.tmp_dir.glob(f"worker_*/shard_{shard_idx:04d}.csv.gz")
+        )
+        # Lazy scan and groupby in Polars (multi-threaded)
+        lf_list = []
+        for fp in files:
+            lf = pl.scan_csv(
+                fp,
+                has_header=False,
+                new_columns=["target", "from", "one"],
+                schema_overrides={
+                    "target": pl.Utf8,
+                    "from": pl.Utf8,
+                    "one": pl.Int32,
+                },
+            )
+            lf_list.append(lf)
+        lf_all = pl.concat(lf_list)
+        agg = (
+            lf_all.group_by(["target", "from"])
+            .agg(pl.col("one").sum().alias("count"))
+            .with_columns(
+                pl.lit(shard_idx).alias("target_hash")
+            )
+        )
+        # Write as partitioned Parquet
+        # Partition by target_hash to separate files
+        # Note: write_parquet doesn't partition; we materialize one file per shard
+        df = agg.collect(streaming=True)
+        out_path = self.out_dir / f"part_target_hash={shard_idx:04d}.parquet"
+        df.write_parquet(out_path, compression="snappy", statistics=True)
+        return ReduceCounts(rows=df.height, files=len(files))
+
+
 def map(
         wat_paths: str,
         tmp: Path,
@@ -221,7 +276,7 @@ def map(
 
     log.info(f"[map] files={len(paths)} shards={shards} workers={workers}")
 
-    all_stats = Counts()
+    all_stats = MapCounts()
     with ProcessPoolExecutor(max_workers=workers) as ex:
         worker = MapperWorker(tmp, shards)
         futs = [ex.submit(worker.run, p) for p in paths]
@@ -237,10 +292,17 @@ def reduce(
         tmp: Path,
         shards: int,
         workers: int,
-        limit: int | None
 ) -> None:
     """Run the reduce phase."""
-    pass
+    log.info(f"[reduce] {shards=} {workers=}")
+    os.makedirs(out, exist_ok=True)
+
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        worker = ReducerWorker(tmp, out)
+        futs = [ex.submit(worker.run, si) for si in range(shards)]
+        for i, fut in enumerate(as_completed(futs), 1):
+            res = fut.result()
+            log.info(f"[reduce] {i}/{len(futs)} {res}")
 
 
 @click.command()
@@ -254,8 +316,8 @@ def reduce(
 @click.option('--prefix', default='s3://commoncrawl', type=str, help='Prefix for WAT files')
 def main(
     wat_paths: str,
-    out: Path,
-    tmp: Path,
+    out: str,
+    tmp: str,
     shards: int,
     phase: str,
     workers: int,
@@ -265,9 +327,9 @@ def main(
     """Domain resurrect CLI tool."""
 
     if phase in ('all', 'map'):
-        map(wat_paths, tmp, shards, workers, limit, prefix)
+        map(wat_paths, Path(tmp), shards, workers, limit, prefix)
     if phase in ('all', 'reduce'):
-        reduce(out, tmp, shards, workers, limit)
+        reduce(Path(out), Path(tmp), shards, workers)
 
 
 if __name__ == "__main__":
