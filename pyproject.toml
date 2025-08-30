@@ -15,4 +15,8 @@ dependencies = [
     "tldextract>=5.3.0",
     "idna>=3.10",
     "s3fs>=2025.7.0",
+    "pyarrow>=21.0.0",
 ]
+
+[tool.uv]
+link-mode = "symlink"
