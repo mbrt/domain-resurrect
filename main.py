@@ -2,8 +2,9 @@
 
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Iterator
 from urllib.parse import urlparse
 import io
 import gzip
@@ -12,7 +13,9 @@ import logging
 import multiprocessing as mp
 import os
 
+from rich.console import Console
 from rich.logging import RichHandler
+from rich.progress import Progress
 import click
 import fsspec
 import idna
@@ -23,11 +26,27 @@ import tldextract
 
 
 # Configure logging
+console = Console()
+file_handler = logging.FileHandler(
+    f"domres_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log",
+    mode="a",
+    encoding="utf-8",
+)
+file_handler.setFormatter(
+    logging.Formatter("%(asctime)s %(levelname)s %(message)s"),
+)
 logging.basicConfig(
     level=logging.INFO,
     format="%(message)s",
     datefmt="[%X]",
-    handlers=[RichHandler(show_time=True, show_path=False)]
+    handlers=[
+        RichHandler(
+            console=console,
+            show_time=True,
+            show_path=False,
+        ),
+        file_handler,
+    ]
 )
 log = logging.getLogger('rich')
 
@@ -53,7 +72,7 @@ def read_wat_paths(paths_uri: str) -> list[str]:
             for ln in stream if ln.strip()
         ]
 
-    
+
 def iter_wat_records(wat_path: str) -> Iterator[bytes]:
     with open_fs(wat_path) as f:
         bio = io.BufferedReader(f)  # type: ignore[assignment]
@@ -104,7 +123,7 @@ class MapperWorker:
             tmp_dir: Path,
             flush_every: int = 100_000
     ):
-        out_path = tmp_dir / f"pairs_{os.getpid()}.parquet"
+        out_path = tmp_dir / f"part_{os.getpid()}.parquet"
         self.flush_every = flush_every
         self.schema = pa.schema([
             ("tgt_dom", pa.string()),
@@ -172,7 +191,6 @@ class MapperWorker:
         return res
 
     def _flush(self, batch: list[tuple[str, str]]) -> None:
-        log.info(f"[flush] {len(batch)} records")
         if not batch:
             return
         table = pa.Table.from_pydict({
@@ -212,25 +230,38 @@ def map(
     all_stats = MapCounts()
     tmp.mkdir(parents=True, exist_ok=True)
 
-    with ProcessPoolExecutor(max_workers=workers) as ex:
+    with (
+        ProcessPoolExecutor(max_workers=workers) as ex,
+        Progress(console=console) as progress,
+    ):
         futs = [ex.submit(map_wat_path, p, tmp) for p in paths]
-        for i, fut in enumerate(as_completed(futs), 1):
+        for i, fut in progress.track(
+            enumerate(as_completed(futs), 1),
+            total=len(futs), description="[map] Processing WAT files",
+        ):
             st = fut.result()
             all_stats += st
             if i % 10 == 0 or i == len(futs):
                 log.info(f"[map] {i}/{len(futs)} {all_stats}")
+    log.info(f"[map] done {all_stats}")
 
 
 def reduce(out: Path, tmp: Path) -> None:
     """Run the reduce phase."""
-    df = pl.scan_parquet(tmp / "pairs_*.parquet")
-    df.sink_csv(out / "pairs.csv")
+    infiles = tmp.glob("part_*.parquet")
+    log.info(f"[reduce] files={len(list(infiles))}")
+
+    df = pl.scan_parquet(tmp / "part_*.parquet")
+    agg = df.group_by("src_dom", "tgt_dom").agg(pl.count().alias("count"))
+    agg.sink_csv(out / "counts.csv")
+
+    log.info(f"[reduce] done")
 
 
 @click.command()
 @click.option('--wat-paths', required=True, help='s3://...wat.paths or .gz')
 @click.option('--out', required=True, type=click.Path(), help='Output directory')
-@click.option('--tmp', default='/tmp/domres', type=click.Path(), help='Temporary directory')
+@click.option('--tmp', default='/tmp/domres/map', type=click.Path(), help='Temporary directory')
 @click.option('--phase', default='all', type=click.Choice(['all', 'map', 'reduce']), help='Phase to run')
 @click.option('--workers', default=max(1, mp.cpu_count()), type=int, help='Number of workers (default: all CPU cores)')
 @click.option('--limit', default=None, type=int, help='Limit number of WAT files to process')
