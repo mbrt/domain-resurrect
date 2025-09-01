@@ -1,0 +1,447 @@
+package main
+
+import (
+	"bufio"
+	"compress/gzip"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"log/slog"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/pprof"
+	"strings"
+
+	"golang.org/x/net/publicsuffix"
+)
+
+const (
+	flushEvery  = 100_000
+	maxChanSize = 256
+)
+
+// Flags
+var (
+	watPaths   = flag.String("wat-paths", "", "WAT paths file (required)")
+	out        = flag.String("out", "", "Output directory (required)")
+	tmp        = flag.String("tmp", "/tmp/domres/map", "Temporary directory")
+	workers    = flag.Int("workers", runtime.NumCPU(), "Number of workers")
+	limit      = flag.Int("limit", 0, "Limit number of WAT files (0 = no limit)")
+	prefix     = flag.String("prefix", "s3://commoncrawl/", "Prefix for WAT files")
+	cpuprofile = flag.String("cpuprofile", "", "CPU profile output file")
+)
+
+// MapCounts tracks processing statistics
+type MapCounts struct {
+	Pages   int `json:"pages"`
+	Skipped int `json:"skipped"`
+	Emitted int `json:"emitted"`
+}
+
+// Add combines two MapCounts
+func (m MapCounts) Add(other MapCounts) MapCounts {
+	return MapCounts{
+		Pages:   m.Pages + other.Pages,
+		Skipped: m.Skipped + other.Skipped,
+		Emitted: m.Emitted + other.Emitted,
+	}
+}
+
+func (m MapCounts) String() string {
+	return fmt.Sprintf("pages=%d skipped=%d emitted=%d", m.Pages, m.Skipped, m.Emitted)
+}
+
+// WATRecord represents the structure of a WAT record
+type WATRecord struct {
+	Envelope struct {
+		WARCHeaderMetadata struct {
+			WARCTargetURI string `json:"WARC-Target-URI"`
+		} `json:"WARC-Header-Metadata"`
+		PayloadMetadata struct {
+			HTTPResponseMetadata struct {
+				HTMLMetadata struct {
+					Links []struct {
+						URL string `json:"url"`
+					} `json:"Links"`
+				} `json:"HTML-Metadata"`
+			} `json:"HTTP-Response-Metadata"`
+		} `json:"Payload-Metadata"`
+	} `json:"Envelope"`
+}
+
+// effectiveTLDPlusOne returns the effective top-level domain plus one for a given domain.
+//
+// This is copied and modified to ignore non-public suffixes.
+func effectiveTLDPlusOne(domain string) (string, error) {
+	if strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
+		return "", fmt.Errorf("publicsuffix: empty label in domain %q", domain)
+	}
+	suffix, icann := publicsuffix.PublicSuffix(domain)
+	if len(domain) <= len(suffix) {
+		return "", fmt.Errorf("publicsuffix: cannot derive eTLD+1 for domain %q", domain)
+	}
+	if !icann {
+		return "", fmt.Errorf("publicsuffix: non-ICANN domain %q", domain)
+	}
+	i := len(domain) - len(suffix) - 1
+	if domain[i] != '.' {
+		return "", fmt.Errorf("publicsuffix: invalid public suffix %q for domain %q", suffix, domain)
+	}
+	return domain[1+strings.LastIndexByte(domain[:i], '.'):], nil
+}
+
+// etld1 extracts the effective top-level domain plus one from a URL
+// Returns an empty string if the URL is invalid or doesn't have a valid eTLD+1
+func etld1(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	// Parse the URL to extract the hostname
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	hostname := parsedURL.Hostname()
+	if hostname == "" {
+		return ""
+	}
+	// Get the effective TLD plus one
+	etldPlusOne, err := effectiveTLDPlusOne(hostname)
+	if err != nil {
+		return ""
+	}
+	return etldPlusOne
+}
+
+// readWATpaths reads WAT file paths from a file (possibly compressed)
+func readWATpaths(pathsURI string) ([]string, error) {
+	file, err := os.Open(pathsURI)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open paths file: %w", err)
+	}
+	defer file.Close()
+
+	var reader io.Reader = file
+
+	// Check if file is gzipped
+	if strings.HasSuffix(pathsURI, ".gz") {
+		gzReader, err := gzip.NewReader(file)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create gzip reader: %w", err)
+		}
+		defer gzReader.Close()
+		reader = gzReader
+	}
+
+	var paths []string
+	scanner := bufio.NewScanner(reader)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line != "" {
+			paths = append(paths, line)
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("error reading paths file: %w", err)
+	}
+
+	return paths, nil
+}
+
+func openWAT(watPath string) (io.ReadCloser, error) {
+	file, err := os.Open(watPath)
+	if err != nil {
+		return file, fmt.Errorf("failed to open WAT file: %w", err)
+	}
+
+	var reader io.ReadCloser = file
+
+	// Check if file appears to be gzipped
+	if strings.HasSuffix(watPath, ".gz") || strings.Contains(watPath, ".wat") {
+		// Try to create gzip reader, but fall back to plain file if it fails
+		if gzReader, err := gzip.NewReader(file); err == nil {
+			reader = gzReader
+		} else {
+			// Reset file position and use as plain text
+			file.Seek(0, 0)
+			reader = file
+		}
+	}
+
+	return reader, nil
+}
+
+func processWATRecord(raw []byte) ([]DomainPair, error) {
+	var record WATRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal JSON: %w", err)
+	}
+
+	// Get source domain
+	srcURL := record.Envelope.WARCHeaderMetadata.WARCTargetURI
+	srcDom := etld1(srcURL)
+	if srcDom == "" {
+		return nil, nil // No valid source domain
+	}
+
+	var results []DomainPair
+	links := record.Envelope.PayloadMetadata.HTTPResponseMetadata.HTMLMetadata.Links
+
+	for _, link := range links {
+		tgtDom := etld1(link.URL)
+		if tgtDom == "" {
+			continue // Skip invalid target domains
+		}
+		// Skip same-domain links
+		if tgtDom == srcDom {
+			continue
+		}
+		results = append(results, DomainPair{
+			TargetDomain: tgtDom,
+			SourceDomain: srcDom,
+		})
+	}
+
+	return results, nil
+}
+
+// DomainPair represents a relationship between two domains
+type DomainPair struct {
+	TargetDomain string `parquet:"tgt_dom"`
+	SourceDomain string `parquet:"src_dom"`
+}
+
+// MapperWorker processes WAT files and writes results to Parquet
+type MapperWorker struct {
+	tmpDir     string
+	flushEvery int
+	batch      []DomainPair
+	counts     MapCounts
+	outPath    string
+}
+
+// NewMapperWorker creates a new worker instance
+func NewMapperWorker(id int, tmpDir string, flushEvery int) (*MapperWorker, error) {
+	if err := os.MkdirAll(tmpDir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create tmp directory: %w", err)
+	}
+
+	outPath := filepath.Join(tmpDir, fmt.Sprintf("part_%d.parquet", id))
+
+	return &MapperWorker{
+		tmpDir:     tmpDir,
+		flushEvery: flushEvery,
+		batch:      make([]DomainPair, 0),
+		counts:     MapCounts{},
+		outPath:    outPath,
+	}, nil
+}
+
+// Run processes a WAT file and returns processing statistics
+func (w *MapperWorker) Run(watPath string) (MapCounts, error) {
+	reader, err := openWAT(watPath)
+	if err != nil {
+		return w.counts, fmt.Errorf("failed to open WAT file: %w", err)
+	}
+	defer reader.Close()
+
+	scanner := bufio.NewScanner(reader)
+	// Make sure the scanner can scan big entries.
+	buf := make([]byte, 0, 64*1024)
+	scanner.Buffer(buf, 64*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 || line[0] != '{' {
+			continue
+		}
+		w.counts.Pages++
+
+		pairs, err := processWATRecord(line)
+		if err != nil {
+			w.counts.Skipped++
+			continue
+		}
+
+		w.counts.Emitted += len(pairs)
+		w.batch = append(w.batch, pairs...)
+
+		if len(w.batch) >= w.flushEvery {
+			if err := w.flush(); err != nil {
+				return w.counts, fmt.Errorf("failed to flush batch: %w", err)
+			}
+		}
+	}
+
+	// Flush remaining records
+	if len(w.batch) > 0 {
+		if err := w.flush(); err != nil {
+			return w.counts, fmt.Errorf("failed to flush final batch: %w", err)
+		}
+	}
+
+	return w.counts, scanner.Err()
+}
+
+// flush writes the current batch to Parquet file
+func (w *MapperWorker) flush() error {
+	if len(w.batch) == 0 {
+		return nil
+	}
+
+	// Create or append to parquet file
+	file, err := os.OpenFile(w.outPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to open parquet file: %w", err)
+	}
+	defer file.Close()
+
+	// For now, just write a simple text format for testing
+	// TODO: Replace with actual parquet writing
+	for _, pair := range w.batch {
+		_, err := fmt.Fprintf(file, "%s\t%s\n", pair.TargetDomain, pair.SourceDomain)
+		if err != nil {
+			return fmt.Errorf("failed to write record: %w", err)
+		}
+	}
+
+	w.batch = w.batch[:0] // Clear batch
+	return nil
+}
+
+// mapWATPath processes a single WAT file using a worker
+func mapWATPath(watPath, tmpDir string, id int) (MapCounts, error) {
+	worker, err := NewMapperWorker(id, tmpDir, flushEvery)
+	if err != nil {
+		return MapCounts{}, err
+	}
+	return worker.Run(watPath)
+}
+
+// mapPhase processes multiple WAT files in parallel
+func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limit int) error {
+	// Apply prefix to paths
+	var fullPaths []string
+	for _, path := range watPaths {
+		fullPaths = append(fullPaths, prefix+path)
+	}
+
+	// Apply limit if specified
+	if limit > 0 && limit < len(fullPaths) {
+		fullPaths = fullPaths[:limit]
+	}
+
+	// Adjust workers if we have fewer files
+	if len(fullPaths) < workers {
+		workers = len(fullPaths)
+	}
+	chanSize := min(maxChanSize, workers+1)
+
+	slog.Info("Starting map phase", "files", len(fullPaths), "workers", workers)
+
+	// Create tmp directory
+	if err := os.MkdirAll(tmpDir, 0755); err != nil {
+		return fmt.Errorf("failed to create tmp directory: %w", err)
+	}
+
+	// Set up worker pool
+	type job struct {
+		path string
+		id   int
+	}
+
+	type result struct {
+		counts MapCounts
+		id     int
+		err    error
+	}
+
+	jobs := make(chan job, chanSize)
+	results := make(chan result, chanSize)
+
+	// Start workers
+	for w := 0; w < workers; w++ {
+		go func() {
+			for j := range jobs {
+				counts, err := mapWATPath(j.path, tmpDir, j.id)
+				results <- result{counts: counts, id: j.id, err: err}
+			}
+		}()
+	}
+
+	// Send jobs
+	go func() {
+		for i, path := range fullPaths {
+			jobs <- job{path: path, id: i + 1}
+		}
+		close(jobs)
+	}()
+
+	// Collect results
+	allStats := MapCounts{}
+	for i := 0; i < len(fullPaths); i++ {
+		res := <-results
+		if res.err != nil {
+			slog.Error("Error processing file", "fileNum", res.id, "error", res.err)
+			continue
+		}
+		allStats = allStats.Add(res.counts)
+
+		// Log progress every 10 files or at the end
+		// if res.id%10 == 0 || res.id == len(fullPaths) {
+		slog.Info("Map progress", "completed", res.id, "total", len(fullPaths), "stats", allStats.String())
+	}
+
+	slog.Info("Map phase completed", "stats", allStats.String())
+	return nil
+}
+
+// run executes the main application logic
+func run() error {
+	// Validate required flags
+	if *watPaths == "" {
+		return fmt.Errorf("-wat-paths is required")
+	}
+
+	if *out == "" {
+		return fmt.Errorf("-out is required")
+	}
+
+	if *cpuprofile != "" {
+		f, err := os.Create(*cpuprofile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		pprof.StartCPUProfile(f)
+		defer pprof.StopCPUProfile()
+	}
+
+	// Ensure prefix ends with /
+	prefixStr := strings.TrimSuffix(*prefix, "/") + "/"
+
+	// Read WAT paths
+	paths, err := readWATpaths(*watPaths)
+	if err != nil {
+		return fmt.Errorf("failed to read WAT paths: %w", err)
+	}
+
+	// Run map phase
+	if err := mapPhase(paths, *tmp, *workers, prefixStr, *limit); err != nil {
+		return fmt.Errorf("map phase failed: %w", err)
+	}
+
+	return nil
+}
+
+func main() {
+	flag.Parse()
+	if err := run(); err != nil {
+		slog.Error("Failed", "error", err)
+		os.Exit(1)
+	}
+}
