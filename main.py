@@ -5,14 +5,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator
-from urllib.parse import urlparse
-import io
 import gzip
+import io
 import json
 import logging
 import multiprocessing as mp
 import os
 
+from fasttld import FastTLDExtract
 from rich.console import Console
 from rich.logging import RichHandler
 from rich.progress import (
@@ -22,11 +22,9 @@ from rich.progress import (
 )
 import click
 import fsspec
-import idna
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
-import tldextract
 
 
 # Configure logging
@@ -55,8 +53,8 @@ logging.basicConfig(
 )
 log = logging.getLogger('rich')
 
-# embedded PSL, deterministic
-_tld = tldextract.TLDExtract(suffix_list_urls=[])
+_tld = FastTLDExtract()
+_tld.update()
 
 
 def make_progress() -> Progress:
@@ -101,16 +99,9 @@ def etld1(url: str | None) -> str | None:
     if not url:
         return None
     try:
-        # Fast path: parse host
-        host = urlparse(url).hostname
-        if not host:
-            return None
-        # IDNA normalize, lowercase
-        host = idna.encode(host.strip().lower()).decode("ascii")
-        ext = _tld(host)
-        if not ext.top_domain_under_public_suffix:
-            return None
-        return ext.top_domain_under_public_suffix  # eTLD+1
+        # subdomain, domain, suffix, domain_name
+        res = _tld.extract(url, subdomain=False)
+        return res[3] if res[3] else None
     except Exception:
         return None
 

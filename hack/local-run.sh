@@ -12,4 +12,5 @@ cd "${SCRIPT_DIR}/.."
 ls data/*.wat.gz | gzip -c > "$OUT_DIR/wat_files.gz"
 
 uv run ./main.py --wat-paths="$OUT_DIR/wat_files.gz" \
-    --tmp "$OUT_DIR" --out "$OUT_DIR" --prefix "$(pwd)"
+    --tmp="$OUT_DIR" --out="$OUT_DIR" --prefix="$(pwd)" \
+    $@

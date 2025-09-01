@@ -204,6 +204,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "aiohttp" },
     { name = "click" },
+    { name = "fasttld" },
     { name = "fsspec" },
     { name = "idna" },
     { name = "polars" },
@@ -219,6 +220,7 @@ dependencies = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.12.15" },
     { name = "click", specifier = ">=8.0.0" },
+    { name = "fasttld", specifier = ">=0.2.1" },
     { name = "fsspec", specifier = ">=2025.7.0" },
     { name = "idna", specifier = ">=3.10" },
     { name = "polars", specifier = ">=1.32.3" },
@@ -229,6 +231,16 @@ requires-dist = [
     { name = "tldextract", specifier = ">=5.3.0" },
     { name = "tqdm", specifier = ">=4.67.1" },
 ]
+
+[[package]]
+name = "fasttld"
+version = "0.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "idna" },
+    { name = "setuptools" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e6/03/9cdf9517e913b735f2a78eb25b7845e3df82d5890c9b1ae72045d006802b/fasttld-0.2.1.tar.gz", hash = "sha256:95f47faf3c9f639bb441c376b4a8f858a295a68cf60ddda0157dd46d4ada16db", size = 70454 }
 
 [[package]]
 name = "filelock"
@@ -583,6 +595,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/bf/13/37438c4672ba1d23ec46df0e4b57e98469e5c5f4f98313cf6842b631652b/s3fs-2025.7.0.tar.gz", hash = "sha256:5e7f9ec0cad7745155e3eb86fae15b1481fa29946bf5b3a4ce3a60701ce6022d", size = 77795 }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ff/c7/30d13b7fd4f866ca3f30e9a6e7ae038f0c45226f6e26b3cc98d6d197f93b/s3fs-2025.7.0-py3-none-any.whl", hash = "sha256:b6b2d3f84b6aa1c2ba5e62e39dd9410cf54f10a2cce1ea6db1ba0d1a6bcce685", size = 30315 },
+]
+
+[[package]]
+name = "setuptools"
+version = "80.9.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/18/5d/3bf57dcd21979b887f014ea83c24ae194cfcd12b9e0fda66b957c69d1fca/setuptools-80.9.0.tar.gz", hash = "sha256:f36b47402ecde768dbfafc46e8e4207b4360c654f1f3bb84475f0a28628fb19c", size = 1319958 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a3/dc/17031897dae0efacfea57dfd3a82fdd2a2aeb58e0ff71b77b87e44edc772/setuptools-80.9.0-py3-none-any.whl", hash = "sha256:062d34222ad13e0cc312a4c02d73f059e86a4acbfbdea8f8f76b28c99f306922", size = 1201486 },
 ]
 
 [[package]]
