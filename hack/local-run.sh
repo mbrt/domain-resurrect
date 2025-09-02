@@ -15,7 +15,7 @@ go build -o mapper .
 ./mapper --wat-paths="data/wat-3.paths.gz" \
     --tmp="$OUT_DIR" --out="$OUT_DIR" --prefix="$(pwd)" \
     "$@"
-# 
-# uv run ./main.py --wat-paths="$OUT_DIR/wat_files.gz" \
+
+# uv run ./main.py --wat-paths="data/wat-3.paths.gz" \
 #     --tmp="$OUT_DIR" --out="$OUT_DIR" --prefix="$(pwd)" \
 #     $@
