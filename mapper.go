@@ -35,7 +35,7 @@ var (
 	tmp        = flag.String("tmp", "/tmp/domres/map", "Temporary directory")
 	workers    = flag.Int("workers", runtime.NumCPU(), "Number of workers")
 	limit      = flag.Int("limit", 0, "Limit number of WAT files (0 = no limit)")
-	prefix     = flag.String("prefix", "s3://commoncrawl/", "Prefix for WAT files")
+	prefix     = flag.String("prefix", "s3://amazonaws.com/commoncrawl/", "Prefix for WAT files")
 	cpuprofile = flag.String("cpuprofile", "", "CPU profile output file")
 )
 
@@ -325,6 +325,17 @@ func (w *MapperWorker) flush() error {
 	return err
 }
 
+// Set up worker pool
+type mapJob struct {
+	path string
+}
+
+type mapResult struct {
+	counts Counts
+	id     int
+	err    error
+}
+
 // mapPhase processes multiple WAT files in parallel
 func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limit int) error {
 	// Apply prefix to paths
@@ -351,20 +362,8 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 		return fmt.Errorf("failed to create tmp directory: %w", err)
 	}
 
-	// Set up worker pool
-	type job struct {
-		path string
-		id   int
-	}
-
-	type result struct {
-		counts Counts
-		id     int
-		err    error
-	}
-
-	jobs := make(chan job, chanSize)
-	results := make(chan result, chanSize)
+	jobs := make(chan mapJob, chanSize)
+	results := make(chan mapResult, chanSize)
 
 	// Global context
 	ctx, cancel := context.WithCancel(context.Background())
@@ -373,9 +372,9 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		// Send the jobs.
-		for i, path := range fullPaths {
+		for _, path := range fullPaths {
 			select {
-			case jobs <- job{path: path, id: i + 1}:
+			case jobs <- mapJob{path: path}:
 			case <-ctx.Done():
 				return ctx.Err()
 			}
@@ -403,7 +402,7 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 					return err // Early exit
 				}
 				counts, err := mapper.Ingest(ctx, job.path)
-				results <- result{counts: counts, id: j, err: err}
+				results <- mapResult{counts: counts, id: j, err: err}
 			}
 			return nil
 		})
@@ -413,7 +412,7 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 		// Collect results
 		allStats := Counts{}
 		for i := 0; i < len(fullPaths); i++ {
-			var res result
+			var res mapResult
 			select {
 			case res = <-results:
 			case <-ctx.Done():
