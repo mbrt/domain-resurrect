@@ -9,11 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
+
+var readCounter atomic.Int64
 
 // OpenURI opens a URI by using a PathReader.
 //
@@ -25,6 +28,21 @@ func OpenURI(ctx context.Context, uri string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	return reader.OpenPath(ctx, path)
+}
+
+// WithStats wraps an io.ReadCloser with statistics tracking.
+func WithStats(r io.ReadCloser) io.ReadCloser {
+	return &statsReader{ReadCloser: r}
+}
+
+// ResetStats resets the read statistics.
+func ResetStats() {
+	readCounter.Store(0)
+}
+
+// ReadBytes returns the total number of bytes read until the last reset.
+func ReadBytes() (readBytes int64) {
+	return readCounter.Load()
 }
 
 func NewPathReader(ctx context.Context, prefix string) (PathReader, error) {
@@ -122,6 +140,16 @@ func (r httpPathReader) OpenPath(ctx context.Context, path string) (io.ReadClose
 		return nil, fmt.Errorf("failed to get %q: %v", path, resp.Status)
 	}
 	return resp.Body, nil
+}
+
+type statsReader struct {
+	io.ReadCloser
+}
+
+func (r *statsReader) Read(p []byte) (n int, err error) {
+	n, err = r.ReadCloser.Read(p)
+	readCounter.Add(int64(n))
+	return
 }
 
 func splitURI(uri string) (string, string) {
