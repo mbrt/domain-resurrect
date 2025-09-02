@@ -187,20 +187,20 @@ func openWAT(watPath string) (io.ReadCloser, error) {
 	return reader, nil
 }
 
-func processWATRecord(raw []byte) ([]DomainPair, error) {
+func processWATRecord(raw []byte) (WATParseResult, error) {
 	var record WATRecord
 	if err := sonic.Unmarshal(raw, &record); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal JSON: %w", err)
+		return WATParseResult{}, fmt.Errorf("failed to unmarshal JSON: %w", err)
 	}
 
 	// Get source domain
 	srcURL := record.Envelope.WARCHeaderMetadata.WARCTargetURI
 	srcDom := etld1(srcURL)
 	if srcDom == "" {
-		return nil, nil // No valid source domain
+		return WATParseResult{}, fmt.Errorf("invalid source URL: %s", srcURL)
 	}
 
-	var results []DomainPair
+	res := WATParseResult{SourceDomain: srcDom, TargetDomains: make(map[string]int)}
 	links := record.Envelope.PayloadMetadata.HTTPResponseMetadata.HTMLMetadata.Links
 
 	for _, link := range links {
@@ -212,19 +212,24 @@ func processWATRecord(raw []byte) ([]DomainPair, error) {
 		if tgtDom == srcDom {
 			continue
 		}
-		results = append(results, DomainPair{
-			TargetDomain: tgtDom,
-			SourceDomain: srcDom,
-		})
+		res.TargetDomains[tgtDom]++
 	}
-
-	return results, nil
+	return res, nil
 }
 
-// DomainPair represents a relationship between two domains
+// WATParseResult holds the result of parsing a WAT file.
+type WATParseResult struct {
+	// SourceDomain is the source domain extracted from the WAT file.
+	SourceDomain string
+	// TargetDomains is a map of outgoing links to target domains, along with their count
+	TargetDomains map[string]int
+}
+
+// DomainPair represents a relationship between two domains.
 type DomainPair struct {
-	TargetDomain string `parquet:"tgt_dom"`
 	SourceDomain string `parquet:"src_dom"`
+	TargetDomain string `parquet:"tgt_dom"`
+	Count        int    `parquet:"count"`
 }
 
 // MapperWorker processes WAT files and writes results to Parquet
@@ -270,14 +275,19 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 		}
 		w.counts.Pages++
 
-		pairs, err := processWATRecord(line)
+		parsed, err := processWATRecord(line)
 		if err != nil {
 			w.counts.Skipped++
 			continue
 		}
-
-		w.counts.Emitted += len(pairs)
-		w.batch = append(w.batch, pairs...)
+		for tgtDom := range parsed.TargetDomains {
+			w.batch = append(w.batch, DomainPair{
+				TargetDomain: tgtDom,
+				SourceDomain: parsed.SourceDomain,
+				Count:        parsed.TargetDomains[tgtDom],
+			})
+		}
+		w.counts.Emitted += len(parsed.TargetDomains)
 
 		if len(w.batch) >= w.flushEvery {
 			if err := w.flush(); err != nil {
@@ -287,10 +297,8 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 	}
 
 	// Flush remaining records
-	if len(w.batch) > 0 {
-		if err := w.flush(); err != nil {
-			return w.counts, fmt.Errorf("failed to flush final batch: %w", err)
-		}
+	if err := w.flush(); err != nil {
+		return w.counts, fmt.Errorf("failed to flush final batch: %w", err)
 	}
 
 	return w.counts, scanner.Err()
