@@ -130,8 +130,9 @@ func etld1(rawURL string) string {
 }
 
 // readWATpaths reads WAT file paths from a file (possibly compressed)
-func readWATpaths(pathsURI string) ([]string, error) {
-	file, err := os.Open(pathsURI)
+func readWATpaths(ctx context.Context, pathsURI string) ([]string, error) {
+	slog.Info("Reading WAT paths", "file", pathsURI)
+	file, err := OpenURI(ctx, pathsURI)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open paths file: %w", err)
 	}
@@ -162,6 +163,7 @@ func readWATpaths(pathsURI string) ([]string, error) {
 		return nil, fmt.Errorf("error reading paths file: %w", err)
 	}
 
+	slog.Info("Read WAT paths", "count", len(paths))
 	return paths, nil
 }
 
@@ -401,7 +403,7 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 		// Consume the results
 		// Collect results
 		allStats := Counts{}
-		for i := 0; i < len(watPaths); i++ {
+		for i := 1; i <= len(watPaths); i++ {
 			var res mapResult
 			select {
 			case res = <-results:
@@ -415,8 +417,12 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 			allStats = allStats.Add(res.counts)
 
 			// Log progress every 10 files or at the end
-			if res.id%10 == 0 || res.id == len(watPaths) {
-				slog.Info("Map progress", "completed", res.id, "total", len(watPaths), "stats", allStats.String())
+			if i%10 == 0 || i == len(watPaths) {
+				slog.Info("Map progress",
+					"completed", i,
+					"total", len(watPaths),
+					"stats", allStats.String(),
+				)
 			}
 		}
 		slog.Info("Map phase completed", "stats", allStats.String())
@@ -451,7 +457,7 @@ func run() error {
 	prefixStr := strings.TrimSuffix(*prefix, "/") + "/"
 
 	// Read WAT paths
-	paths, err := readWATpaths(*watPaths)
+	paths, err := readWATpaths(context.Background(), *watPaths)
 	if err != nil {
 		return fmt.Errorf("failed to read WAT paths: %w", err)
 	}

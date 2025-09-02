@@ -15,6 +15,18 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
+// OpenURI opens a URI by using a PathReader.
+//
+// Supported protocols: s3, http, https, file
+func OpenURI(ctx context.Context, uri string) (io.ReadCloser, error) {
+	prefix, path := splitURI(uri)
+	reader, err := NewPathReader(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	return reader.OpenPath(ctx, path)
+}
+
 func NewPathReader(ctx context.Context, prefix string) (PathReader, error) {
 	if strings.HasPrefix(prefix, "s3://") {
 		return newS3PathReader(ctx, prefix)
@@ -110,4 +122,12 @@ func (r httpPathReader) OpenPath(ctx context.Context, path string) (io.ReadClose
 		return nil, fmt.Errorf("failed to get %q: %v", path, resp.Status)
 	}
 	return resp.Body, nil
+}
+
+func splitURI(uri string) (string, string) {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme == "" {
+		return "", uri
+	}
+	return fmt.Sprintf("%s://%s", u.Scheme, u.Host), strings.TrimPrefix(u.Path, "/")
 }
