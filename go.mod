@@ -5,6 +5,7 @@ go 1.24
 require (
 	github.com/bytedance/sonic v1.14.0
 	golang.org/x/net v0.38.0
+	golang.org/x/sync v0.16.0
 )
 
 require (
