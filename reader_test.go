@@ -3,6 +3,8 @@ package main
 import (
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -15,10 +17,12 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/localstack"
 )
 
+const testWAT = "data/CC-MAIN-2025-33-00.warc.wat.gz"
+
 func TestLocalPathReader(t *testing.T) {
 	pr, err := NewPathReader(t.Context(), "testdata")
 	require.NoError(t, err)
-	f, err := pr.OpenPath(t.Context(), "data/CC-MAIN-2025-33-00.warc.wat.gz")
+	f, err := pr.OpenPath(t.Context(), testWAT)
 	require.NoError(t, err)
 	t.Cleanup(func() { f.Close() })
 
@@ -28,7 +32,26 @@ func TestLocalPathReader(t *testing.T) {
 	assert.Equal(t, n, int64(161734))
 }
 
-func TestLocalStack(t *testing.T) {
+func TestHTTPPathReader(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/"+testWAT, r.URL.Path)
+		http.ServeFile(w, r, "testdata/"+testWAT)
+	}))
+	t.Cleanup(srv.Close)
+
+	pr, err := NewPathReader(t.Context(), srv.URL)
+	require.NoError(t, err)
+	f, err := pr.OpenPath(t.Context(), testWAT)
+	require.NoError(t, err)
+	t.Cleanup(func() { f.Close() })
+
+	// Read all data
+	n, err := io.Copy(io.Discard, f)
+	assert.NoError(t, err)
+	assert.Equal(t, n, int64(161734))
+}
+
+func TestS3PathReader(t *testing.T) {
 	ctx := t.Context()
 	client := newTestS3Client(t)
 	// create bucket
@@ -40,10 +63,22 @@ func TestLocalStack(t *testing.T) {
 	// upload
 	_, err = client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String("my-bucket"),
-		Key:    aws.String("foo.txt"),
+		Key:    aws.String("dir/foo.txt"),
 		Body:   strings.NewReader("hello world"),
 	})
 	assert.NoError(t, err)
+
+	// test S3PathReader
+	pr, err := NewPathReader(t.Context(), "s3://my-bucket/dir")
+	require.NoError(t, err)
+	f, err := pr.OpenPath(t.Context(), "foo.txt")
+	require.NoError(t, err)
+	t.Cleanup(func() { f.Close() })
+
+	// Read all data
+	b, err := io.ReadAll(f)
+	assert.NoError(t, err)
+	assert.Equal(t, string(b), "hello world")
 }
 
 func newTestS3Client(t *testing.T) *s3.Client {
