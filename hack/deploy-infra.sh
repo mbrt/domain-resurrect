@@ -2,6 +2,8 @@
 
 set -e
 
+source .env
+
 # Check if the AWS credentials are valid
 if ! aws sts get-caller-identity > /dev/null; then
     echo "Run 'aws sso login' to login to AWS"

@@ -16,6 +16,7 @@ import (
 	"runtime/pprof"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bytedance/sonic"
 	"github.com/parquet-go/parquet-go"
@@ -45,6 +46,8 @@ var bufPool = sync.Pool{
 		return &buf
 	},
 }
+
+var statsTracker = NewReadStatsTracker()
 
 // Counts tracks processing statistics
 type Counts struct {
@@ -138,7 +141,7 @@ func readWATpaths(ctx context.Context, pathsURI string) ([]string, error) {
 	}
 	defer file.Close()
 
-	var reader io.Reader = WithStats(file)
+	var reader io.Reader = statsTracker.TrackReader(file)
 
 	// Check if file is gzipped
 	if strings.HasSuffix(pathsURI, ".gz") {
@@ -163,7 +166,7 @@ func readWATpaths(ctx context.Context, pathsURI string) ([]string, error) {
 		return nil, fmt.Errorf("error reading paths file: %w", err)
 	}
 
-	slog.Info("Read WAT paths", "count", len(paths), "bytes_read", ReadBytes())
+	slog.Info("Read WAT paths", "count", len(paths), "bytes_read", statsTracker.ReadBytes())
 	return paths, nil
 }
 
@@ -301,7 +304,7 @@ func (w *MapperWorker) openWAT(ctx context.Context, watPath string) (io.ReadClos
 	if err != nil {
 		return file, fmt.Errorf("failed to open WAT file: %w", err)
 	}
-	file = WithStats(file)
+	file = statsTracker.TrackReader(file)
 	// Check if file appears to be gzipped
 	if strings.HasSuffix(watPath, ".gz") {
 		// Try to create gzip reader, but fall back to plain file if it fails
@@ -401,9 +404,10 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 		})
 	}
 	g.Go(func() error {
-		// Consume the results
 		// Collect results
 		allStats := Counts{}
+		var lastUpdate time.Time
+
 		for i := 1; i <= len(watPaths); i++ {
 			var res mapResult
 			select {
@@ -418,13 +422,15 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 			allStats = allStats.Add(res.counts)
 
 			// Log progress every 10 files or at the end
-			if i%10 == 0 || i == len(watPaths) {
+			if time.Since(lastUpdate) > 30*time.Second || i == len(watPaths) {
 				slog.Info("Map progress",
 					"completed", i,
 					"total", len(watPaths),
 					"stats", allStats.String(),
-					"read_bytes", ReadBytes(),
+					"bytes_read", statsTracker.ReadBytes(),
+					"mbit_per_s", float64(statsTracker.AvgSpeedBytesPS())*8/(1024*1024),
 				)
+				lastUpdate = time.Now()
 			}
 		}
 		slog.Info("Map phase completed", "stats", allStats.String())
