@@ -13,4 +13,5 @@ fi
 ROOT_DIR=$(dirname "$(dirname "$(realpath "$0")")")
 cd "${ROOT_DIR}"
 
+sam build
 sam deploy --no-confirm-changeset --no-fail-on-empty-changeset

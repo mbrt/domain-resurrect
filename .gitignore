@@ -5,3 +5,4 @@ __pycache__/
 logs/
 mapper
 __debug_bin*
+.aws-sam
