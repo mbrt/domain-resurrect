@@ -32,6 +32,7 @@ logging.basicConfig(
 )
 log = logging.getLogger('rich')
 
+
 def make_progress() -> Progress:
     return Progress(
         SpinnerColumn(),
@@ -39,6 +40,7 @@ def make_progress() -> Progress:
         TimeElapsedColumn(),
         console=console,
     )
+
 
 def aggregate(out: Path, tmp: Path) -> None:
     infiles = tmp.glob("part_*.parquet")
@@ -91,7 +93,10 @@ def page_rank(out: Path) -> None:
                 edges.join(ranks, left_on="src_dom", right_on="node")
                 .join(outdeg, on="src_dom")
                 .with_columns(
-                    (pl.col("rank") * pl.col("count") / pl.col("out_weight")).alias("contrib")
+                    (
+                        pl.col("rank") * pl.col("count") /
+                        pl.col("out_weight")
+                    ).alias("contrib")
                 )
                 .group_by("tgt_dom")
                 .agg(pl.sum("contrib").alias("rank"))
@@ -103,7 +108,8 @@ def page_rank(out: Path) -> None:
             )
 
             if i == 0:
-                log.info("[page_rank] plan:\n" + new_ranks.explain(engine='streaming'))
+                log.info("[page_rank] plan:\n" +
+                         new_ranks.explain(engine='streaming'))
 
             # Overwrite parquet
             tmp_file = rank_file.with_suffix(".tmp")
