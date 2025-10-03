@@ -2,11 +2,12 @@
 
 set -euo pipefail
 
-OUT_DIR=$(mktemp -d)
+OUT_DIR=docs/profile
+mkdir -p "$OUT_DIR"
 
 go build -o mapper .
 ./mapper --wat-paths="data/wat-3.paths.gz" \
-    --out="$OUT_DIR" --prefix="$(pwd)" \
+    --out="$(mktemp -d)" --prefix="$(pwd)" \
     --cpuprofile="$OUT_DIR/cpu.prof" \
     "$@"
 
