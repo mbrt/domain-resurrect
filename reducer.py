@@ -3,6 +3,7 @@
 from pathlib import Path
 import logging
 import os
+import sys
 
 from rich.console import Console
 from rich.logging import RichHandler
@@ -58,7 +59,9 @@ def dedup(out_path: Path, in_paths: list[Path]) -> None:
     log.info(f"[dedup] start: out={out_path} in={in_paths}")
     map_df = pl.scan_parquet(in_paths)
     edges = (
-        map_df.group_by("src_dom", "tgt_dom")
+        map_df
+        .sort("src_dom")
+        .group_by("src_dom", "tgt_dom")
         .agg(pl.col("count").sum().alias("count"))
     )
     edges.sink_parquet(
@@ -84,7 +87,7 @@ def aggregate(out_dir: Path, tmp: Path) -> None:
     log.info(f"[dedup] done")
     log.info(f"[aggregate] Merging parts")
     out = out_dir / "edges.parquet"
-    dedup(out, list(out_dir.glob("part_*.parquet")))
+    dedup(out, list(out_dir.glob("part_*.dedup.parquet")))
 
 
 def page_rank(out: Path) -> None:
@@ -185,11 +188,15 @@ def main(out_dir: str, in_dir: str, phase: str, log_file: str | None) -> None:
     if log_file:
         init_logs(Path(log_file))
 
-    if phase in ('all', 'aggregate'):
-        aggregate(Path(out_dir), Path(in_dir))
-    if phase in ('all', 'page_rank'):
-        page_rank(Path(out_dir))
-        dangling(Path(out_dir))
+    try:
+        if phase in ('all', 'aggregate'):
+            aggregate(Path(out_dir), Path(in_dir))
+        if phase in ('all', 'page_rank'):
+            page_rank(Path(out_dir))
+            dangling(Path(out_dir))
+    except Exception as e:
+        log.error(f"error: {e}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
