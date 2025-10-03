@@ -13,6 +13,6 @@ go run . --out=testdata/map \
     --wat-paths=testdata/data/wat.paths.gz
 
 # Reduce
-uv run ./reducer-small.py \
+uv run ./reducer_small.py \
     --in-dir testdata/map \
     --out-dir testdata/reduce
