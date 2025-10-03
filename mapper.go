@@ -165,29 +165,6 @@ func readWATpaths(pathsURI string) ([]string, error) {
 	return paths, nil
 }
 
-func openWAT(watPath string) (io.ReadCloser, error) {
-	file, err := os.Open(watPath)
-	if err != nil {
-		return file, fmt.Errorf("failed to open WAT file: %w", err)
-	}
-
-	var reader io.ReadCloser = file
-
-	// Check if file appears to be gzipped
-	if strings.HasSuffix(watPath, ".gz") || strings.Contains(watPath, ".wat") {
-		// Try to create gzip reader, but fall back to plain file if it fails
-		if gzReader, err := gzip.NewReader(file); err == nil {
-			reader = gzReader
-		} else {
-			// Reset file position and use as plain text
-			file.Seek(0, 0)
-			reader = file
-		}
-	}
-
-	return reader, nil
-}
-
 func processWATRecord(raw []byte) (WATParseResult, error) {
 	var record WATRecord
 	if err := sonic.Unmarshal(raw, &record); err != nil {
@@ -235,6 +212,7 @@ type DomainPair struct {
 
 // MapperWorker processes WAT files and writes results to Parquet
 type MapperWorker struct {
+	pr         PathReader
 	flushEvery int
 	batch      []DomainPair
 	counts     Counts
@@ -242,7 +220,7 @@ type MapperWorker struct {
 }
 
 // NewMapperWorker creates a new worker instance
-func NewMapperWorker(outPath string, flushEvery int) (*MapperWorker, error) {
+func NewMapperWorker(pr PathReader, outPath string, flushEvery int) (*MapperWorker, error) {
 	w, err := os.Create(outPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
@@ -250,6 +228,7 @@ func NewMapperWorker(outPath string, flushEvery int) (*MapperWorker, error) {
 	schema := parquet.SchemaOf(new(DomainPair))
 	pw := parquet.NewGenericWriter[DomainPair](w, schema)
 	return &MapperWorker{
+		pr:         pr,
 		flushEvery: flushEvery,
 		batch:      make([]DomainPair, 0),
 		counts:     Counts{},
@@ -263,7 +242,7 @@ func (w *MapperWorker) Close() error {
 
 // Ingest processes a WAT file and returns processing statistics
 func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, error) {
-	reader, err := openWAT(watPath)
+	reader, err := w.openWAT(ctx, watPath)
 	if err != nil {
 		return w.counts, fmt.Errorf("failed to open WAT file: %w", err)
 	}
@@ -315,6 +294,19 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 	return w.counts, scanner.Err()
 }
 
+func (w *MapperWorker) openWAT(ctx context.Context, watPath string) (io.ReadCloser, error) {
+	file, err := w.pr.OpenPath(ctx, watPath)
+	if err != nil {
+		return file, fmt.Errorf("failed to open WAT file: %w", err)
+	}
+	// Check if file appears to be gzipped
+	if strings.HasSuffix(watPath, ".gz") {
+		// Try to create gzip reader, but fall back to plain file if it fails
+		return gzip.NewReader(file)
+	}
+	return file, nil
+}
+
 // flush moves the current batch to allRecords and clears the batch
 func (w *MapperWorker) flush() error {
 	if len(w.batch) == 0 {
@@ -338,24 +330,18 @@ type mapResult struct {
 
 // mapPhase processes multiple WAT files in parallel
 func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limit int) error {
-	// Apply prefix to paths
-	var fullPaths []string
-	for _, path := range watPaths {
-		fullPaths = append(fullPaths, prefix+path)
-	}
-
 	// Apply limit if specified
-	if limit > 0 && limit < len(fullPaths) {
-		fullPaths = fullPaths[:limit]
+	if limit > 0 && limit < len(watPaths) {
+		watPaths = watPaths[:limit]
 	}
 
 	// Adjust workers if we have fewer files
-	if len(fullPaths) < workers {
-		workers = len(fullPaths)
+	if len(watPaths) < workers {
+		workers = len(watPaths)
 	}
 	chanSize := workers * 2
 
-	slog.Info("Starting map phase", "files", len(fullPaths), "workers", workers)
+	slog.Info("Starting map phase", "files", len(watPaths), "workers", workers)
 
 	// Create tmp directory
 	if err := os.MkdirAll(tmpDir, 0755); err != nil {
@@ -372,7 +358,7 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		// Send the jobs.
-		for _, path := range fullPaths {
+		for _, path := range watPaths {
 			select {
 			case jobs <- mapJob{path: path}:
 			case <-ctx.Done():
@@ -386,8 +372,12 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 	// Run the workers in parallel.
 	for j := range workers {
 		g.Go(func() error {
+			pr, err := NewPathReader(ctx, prefix)
+			if err != nil {
+				return fmt.Errorf("failed to create PathReader: %w", err)
+			}
 			outPath := filepath.Join(tmpDir, fmt.Sprintf("part_%d.parquet", j))
-			mapper, err := NewMapperWorker(outPath, flushEvery)
+			mapper, err := NewMapperWorker(pr, outPath, flushEvery)
 			if err != nil {
 				return err
 			}
@@ -411,7 +401,7 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 		// Consume the results
 		// Collect results
 		allStats := Counts{}
-		for i := 0; i < len(fullPaths); i++ {
+		for i := 0; i < len(watPaths); i++ {
 			var res mapResult
 			select {
 			case res = <-results:
@@ -425,8 +415,8 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 			allStats = allStats.Add(res.counts)
 
 			// Log progress every 10 files or at the end
-			if res.id%10 == 0 || res.id == len(fullPaths) {
-				slog.Info("Map progress", "completed", res.id, "total", len(fullPaths), "stats", allStats.String())
+			if res.id%10 == 0 || res.id == len(watPaths) {
+				slog.Info("Map progress", "completed", res.id, "total", len(watPaths), "stats", allStats.String())
 			}
 		}
 		slog.Info("Map phase completed", "stats", allStats.String())
