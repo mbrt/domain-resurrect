@@ -519,7 +519,7 @@ func mapPhase(
 			absStats = absStats.Add(counts)
 			wallDuration := adjustForParallel(counts.Duration, workers)
 			eta.Add(1, wallDuration)
-			downSpeed.EwmaUpdate(counts.Uncompressed, wallDuration)
+			downSpeed.EwmaUpdate(counts.Downloaded, wallDuration)
 
 			// Log progress every 20 seconds, or at the end.
 			if time.Since(lastUpdate) > 20*time.Second || i == len(watPaths) {
