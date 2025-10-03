@@ -15,7 +15,11 @@ import os
 
 from rich.console import Console
 from rich.logging import RichHandler
-from rich.progress import Progress
+from rich.progress import (
+    Progress,
+    SpinnerColumn,
+    TimeElapsedColumn
+)
 import click
 import fsspec
 import idna
@@ -27,8 +31,9 @@ import tldextract
 
 # Configure logging
 console = Console()
+os.makedirs("logs", exist_ok=True)
 file_handler = logging.FileHandler(
-    f"domres_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log",
+    f"logs/domres_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log",
     mode="a",
     encoding="utf-8",
 )
@@ -52,6 +57,15 @@ log = logging.getLogger('rich')
 
 # embedded PSL, deterministic
 _tld = tldextract.TLDExtract(suffix_list_urls=[])
+
+
+def make_progress() -> Progress:
+    return Progress(
+        SpinnerColumn(),
+        *Progress.get_default_columns(),
+        TimeElapsedColumn(),
+        console=console,
+    )
 
 
 def open_fs(path: str):
@@ -232,7 +246,7 @@ def map(
 
     with (
         ProcessPoolExecutor(max_workers=workers) as ex,
-        Progress(console=console) as progress,
+        make_progress() as progress,
     ):
         futs = [ex.submit(map_wat_path, p, tmp) for p in paths]
         for i, fut in progress.track(
@@ -251,9 +265,12 @@ def reduce(out: Path, tmp: Path) -> None:
     infiles = tmp.glob("part_*.parquet")
     log.info(f"[reduce] files={len(list(infiles))}")
 
-    df = pl.scan_parquet(tmp / "part_*.parquet")
-    agg = df.group_by("src_dom", "tgt_dom").agg(pl.count().alias("count"))
-    agg.sink_csv(out / "counts.csv")
+    map_df = pl.scan_parquet(tmp / "part_*.parquet")
+    edges = (
+        map_df.group_by("src_dom", "tgt_dom")
+        .agg(pl.len().alias("out_weight"))
+    )
+    edges.sink_parquet(out / "edges.parquet", compression="snappy")
 
     log.info(f"[reduce] done")
 
