@@ -1,8 +1,14 @@
 package main
 
 import (
+	"bufio"
+	"compress/gzip"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestETLD1(t *testing.T) {
@@ -28,5 +34,24 @@ func TestETLD1(t *testing.T) {
 				t.Errorf("etld1(%q) = %q; want %q", tt.url, result, tt.expected)
 			}
 		})
+	}
+}
+
+func BenchmarkDecompress(b *testing.B) {
+	testFile := "testdata/data/CC-MAIN-2025-33-00.warc.wat.gz"
+	require.FileExists(b, testFile, "Test file should exist")
+
+	for b.Loop() {
+		f, err := os.Open(testFile)
+		require.NoError(b, err, "Failed to open test file")
+		defer f.Close()
+
+		gzReader, err := gzip.NewReader(f)
+		require.NoError(b, err, "Failed to open test file")
+		defer gzReader.Close()
+		scanner := bufio.NewScanner(gzReader)
+		for scanner.Scan() {
+			_ = strings.TrimSpace(scanner.Text())
+		}
 	}
 }
