@@ -51,7 +51,7 @@ class TestPageRank:
         """Create a temporary directory for test files."""
         temp_dir = Path(tempfile.mkdtemp())
         yield temp_dir
-        # shutil.rmtree(temp_dir)
+        shutil.rmtree(temp_dir)
 
     def test_page_rank(self, temp_dir):
         shards = 4
@@ -78,6 +78,7 @@ class TestPageRank:
 
         print(f"output in {temp_dir}/ranks/00000000.parquet")
         pl_testing.assert_frame_equal(ranks, golden)
+
 
 if __name__ == "__main__":
     pytest.main([__file__])

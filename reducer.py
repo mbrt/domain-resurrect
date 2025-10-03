@@ -4,6 +4,7 @@ import logging
 import shutil
 import sys
 from pathlib import Path
+from typing import Protocol
 
 import click
 import polars as pl
@@ -42,7 +43,13 @@ def make_progress() -> Progress:
     )
 
 
-def init_logs(file: Path) -> None:
+def init_logs(verbose: bool, log_file: str | None) -> None:
+    if verbose:
+        log.setLevel(logging.DEBUG)
+    if not log_file:
+        return
+
+    file = Path(log_file)
     file.parent.mkdir(parents=True, exist_ok=True)
     file_handler = logging.FileHandler(
         file,
@@ -53,6 +60,13 @@ def init_logs(file: Path) -> None:
         logging.Formatter("%(asctime)s %(levelname)s %(message)s"),
     )
     log.addHandler(file_handler)
+
+
+class DataFrameIO(Protocol):
+    def save(self, df: pl.LazyFrame, name: str, shard_by: str | None = None) -> None: ...
+    def load(self, name: str, shard: int | None = None) -> pl.LazyFrame: ...
+    def delete(self, name: str, shard: int | None = None) -> None: ...
+    def rename(self, old_name: str, new_name: str) -> None: ...
 
 
 class PartitionedIO:
@@ -101,6 +115,14 @@ class PartitionedIO:
         else:
            self._delete_shard(name)
 
+    def rename(self, old_name: str, new_name: str) -> None:
+        old_path = self.base_path / old_name
+        new_path = self.base_path / new_name
+        if not old_path.exists():
+            raise FileNotFoundError(f"{old_path} does not exist")
+        shutil.rmtree(new_path, ignore_errors=True)
+        old_path.rename(new_path)
+
     def _save_shard(self, df: pl.LazyFrame, name: str) -> None:
         path = (
             self.base_path
@@ -135,6 +157,10 @@ class PartitionedIO:
         path = self.base_path / name / f"shard={self.shard:04d}"
         if path.exists():
             shutil.rmtree(path)
+        # Remove parent if empty
+        parent = path.parent
+        if not any(parent.iterdir()):
+            parent.rmdir()
 
 
 def shuffle_one(out_dir: Path, in_file: Path, idx: int, shards: int) -> None:
@@ -298,6 +324,11 @@ def update_scores(
     Returns:
         LazyFrame with columns node, score, bias
     """
+    # Contributions may have multiple entries per target, sum them up
+    contribs = (
+        contribs.group_by("target")
+        .agg(pl.col("contrib").sum().alias("contrib"))
+    )
     updated = (
         nodes
         .join(contribs, left_on="node", right_on="target", how="left")
@@ -314,7 +345,7 @@ def update_scores(
     return updated
 
 
-def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: str) -> None:
+def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: Path) -> None:
     log.info(f"[anti_trust] prepare, {shards=}, {untrusted_file=}")
 
     untrusted = pl.scan_parquet(untrusted_file)
@@ -329,6 +360,7 @@ def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: str) -> None:
     not_norm = (
         nodes
         .join(untrusted, left_on="node", right_on="domain", how="left")
+        .fill_null(strategy="zero")
     )
     # Normalize untrusted counts to get bias and initial score
     N = (
@@ -338,8 +370,8 @@ def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: str) -> None:
     scored = (
         not_norm
         .with_columns(
-            (pl.col("untrusted") / N).alias("score"),
-            (pl.col("untrusted") / N).alias("bias"),
+            (pl.col("untrusted") / N).cast(pl.Float32).alias("score"),
+            (pl.col("untrusted") / N).cast(pl.Float32).alias("bias"),
         )
         .select(["node", "score", "bias"])
     )
@@ -349,14 +381,42 @@ def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: str) -> None:
     edges = dfio.load("edges")
     reversed_edges = (
         edges
-        .rename({"src_dom": "target", "tgt_dom": "source"})
+        .rename({"src_dom": "tgt_dom", "tgt_dom": "src_dom"})
     )
-    dfio.save(reversed_edges, "edges_anti_trust", shard_by="source")
+    dfio.save(reversed_edges, "edges_anti_trust", shard_by="src_dom")
     log.info(f"[anti_trust] prepare done")
 
 
-def anti_trust(out_dir: Path, shards: int, untrusted_file: str) -> None:
+def anti_trust(out_dir: Path, shards: int, untrusted_file: Path, n_iter: int) -> None:
     prepare_anti_trust(out_dir, shards, untrusted_file)
+
+    # Run the PageRank iterations
+    log.info(f"[anti_trust] start iterations, {n_iter=}")
+    with make_progress() as progress:
+        for _ in progress.track(
+            range(n_iter), description="running anti_trust pass",
+        ):
+            for shard in range(shards):
+                dfio = PartitionedIO(out_dir, shards, shard=shard)
+                edges = dfio.load("edges_anti_trust", shard=shard)
+                nodes = dfio.load("nodes_anti_trust", shard=shard)
+                edges_w = weighted_edges(
+                    edges.rename({"src_dom": "source", "tgt_dom": "target"})
+                )
+                contribs = compute_contribs(edges_w, nodes)
+                dfio.save(contribs, "contribs", shard_by="target")
+
+            for shard in range(shards):
+                dfio = PartitionedIO(out_dir, shards, shard=shard)
+                contribs = dfio.load("contribs", shard=shard)
+                nodes = dfio.load("nodes_anti_trust", shard=shard)
+                updated = update_scores(nodes, contribs)
+                dfio.save(updated, "nodes_anti_trust_new")
+
+            # Clean up contribs and rotate nodes
+            dfio = PartitionedIO(out_dir, shards)
+            dfio.rename("nodes_anti_trust_new", "nodes_anti_trust")
+            dfio.delete("contribs")
 
 
 def page_rank(out_dir: Path, shards: int, n_iter: int) -> None:
@@ -377,6 +437,7 @@ def sort_ranks(out_dir: Path, shards: int) -> None:
 @click.option('--untrusted', type=click.Path(), help='Untrusted domains file')
 @click.option('--iters', default=15, type=int, help='Number of PageRank iterations')
 @click.option('--log-file', default=None, type=click.Path(), help='Log file')
+@click.option('--verbose', is_flag=True, help='Enable verbose logging')
 def main(
     in_dir: str,
     out_dir: str,
@@ -385,10 +446,10 @@ def main(
     untrusted: str | None,
     iters: int,
     log_file: str | None,
+    verbose: bool,
 ) -> None:
     """Domain resurrect CLI tool."""
-    if log_file:
-        init_logs(Path(log_file))
+    init_logs(verbose, log_file)
 
     try:
         if phase in ('all', 'shuffle'):
@@ -398,12 +459,14 @@ def main(
         if phase in ('all', 'anti_trust'):
             if untrusted is None:
                 raise ValueError("untrusted file is required for anti_trust phase")
-            anti_trust(Path(out_dir), shards, untrusted)
+            anti_trust(Path(out_dir), shards, Path(untrusted), iters)
         if phase in ('all', 'page_rank'):
             page_rank(Path(out_dir), shards, iters)
             sort_ranks(Path(out_dir), shards)
 
     except Exception as e:
+        if verbose:
+            log.exception(e, exc_info=True)
         log.error(f"error: {e}")
         sys.exit(1)
 

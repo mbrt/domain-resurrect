@@ -98,3 +98,5 @@ adclient1.tucows.com
 ad.keenspace.com
 adcenter.mdf.se
 24pm-affiliation.com
+mybfsu.com
+mytju.cn
