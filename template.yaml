@@ -113,6 +113,25 @@ Resources:
       Tags:
         - Key: Name
           Value: !Sub ${Purpose}-vm
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+
+          apt update
+          apt install -y zip
+          cd /home/ssm-user
+          curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+          unzip awscliv2.zip
+          ./aws/install
+          rm -rf aws awscliv2.zip
+
+          aws s3 cp --recursive s3://${S3Bucket}/code .
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          source /home/ssm-user/.local/bin/env
+
+          uv sync
+          chmod +x mapper
 
   VMInstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -143,6 +162,15 @@ Resources:
                 Action:
                   - ssm:UpdateInstanceInformation
                 Resource: '*'
+              - Effect: Allow
+                Action:
+                  - s3:Get*
+                  - s3:Put*
+                  - s3:List*
+                  - s3:DeleteObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::${S3Bucket}/*'
+                  - !Sub 'arn:aws:s3:::${S3Bucket}'
 
   VMSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -186,3 +214,12 @@ Resources:
             Condition:
               StringEquals:
                 aws:SourceVpc: !Ref VPC
+
+Outputs:
+  VM:
+    Description: "VM Instance ID"
+    Value: !Ref VM
+
+  S3Bucket:
+    Description: "S3 Bucket Name"
+    Value: !Ref S3Bucket
