@@ -3,11 +3,11 @@
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
-import hashlib
 from pathlib import Path
 from urllib.parse import urlparse
 import click
 import gzip
+import hashlib
 import io
 import json
 import logging
@@ -16,8 +16,8 @@ import os
 
 from rich.logging import RichHandler
 import fsspec
-import tldextract
 import idna
+import tldextract
 
 
 # Configure logging
@@ -86,6 +86,14 @@ class Counts:
     kept: int = 0
     skipped: int = 0
     emitted: int = 0
+
+    def __add__(self, other: "Counts") -> "Counts":
+        return Counts(
+            pairs=self.pairs + other.pairs,
+            kept=self.kept + other.kept,
+            skipped=self.skipped + other.skipped,
+            emitted=self.emitted + other.emitted,
+        )
 
 
 class MapperWorker:
@@ -213,19 +221,18 @@ def map(
     ]
     if limit is not None and limit < len(paths):
         paths = paths[:limit]
+
     log.info(f"[map] files={len(paths)} shards={shards} workers={workers}")
 
-    stats = []
-
+    all_stats = Counts()
     with ProcessPoolExecutor(max_workers=workers) as ex:
         worker = MapperWorker(tmp, shards)
         futs = [ex.submit(worker.run, p) for p in paths]
         for i, fut in enumerate(as_completed(futs), 1):
             res = fut.result()
-            stats.append(res)
+            all_stats += res
             if i % 50 == 0 or i == len(futs):
-                log.info(
-                    f"[map] {i}/{len(futs)} {res.kept=}, {res.emitted=}, {res.skipped=}")
+                log.info(f"[map] {i}/{len(futs)} {all_stats=}")
 
 
 def reduce(
