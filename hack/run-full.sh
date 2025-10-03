@@ -2,19 +2,19 @@
 
 set -euxo pipefail
 
-
 export AWS_REGION=us-east-1
 LOG_FILE=out/logs/$(date +%Y%m%d-%H%M%S).log
 TRUST_DIR=out/trust
 
 mkdir -p out/logs
+mkdir -p "${TRUST_DIR}"
 
 # Download and prepare trust datasets
-mkdir -p "${TRUST_DIR}"
 wget -O "${TRUST_DIR}/majestic_million.csv" https://downloads.majestic.com/majestic_million.csv
 wget -O "${TRUST_DIR}/dangerous.txt" https://dangerous.domains/list.txt
 wget -O "${TRUST_DIR}/spamdomains.txt" https://raw.githubusercontent.com/tsirolnik/spam-domains-list/refs/heads/master/spamdomains.txt
 wget -O "${TRUST_DIR}/toxic.txt" https://www.stopforumspam.com/downloads/toxic_domains_whole_filtered_1000.txt
+wget -O "${TRUST_DIR}/blocklist.txt" https://blocklistproject.github.io/Lists/alt-version/everything-nl.txt
 
 uv run ./prepare_trust_dataset.py \
     --format majestic \

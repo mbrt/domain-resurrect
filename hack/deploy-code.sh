@@ -20,6 +20,7 @@ go build -o mapper .
 CODE=(
     mapper
     reducer.py
+    prepare_trust_dataset.py
     uv.lock
     .python-version
     pyproject.toml

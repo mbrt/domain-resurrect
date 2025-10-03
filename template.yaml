@@ -205,8 +205,6 @@ Resources:
     Type: AWS::S3::Bucket
     DeletionPolicy: Delete
     Properties:
-      # TODO: Make this bucket name random
-      BucketName: !Sub ${Purpose}-s3-gf823hr022
       LifecycleConfiguration:
         Rules:
           - Status: Enabled

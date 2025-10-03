@@ -26,7 +26,7 @@ logging.basicConfig(
 )
 log = logging.getLogger('rich')
 
-_tld = tldextract.TLDExtract(suffix_list_urls=[])
+_tld = tldextract.TLDExtract()
 
 
 def init_logs(verbose: bool, log_file: str | None) -> None:
@@ -49,15 +49,22 @@ def init_logs(verbose: bool, log_file: str | None) -> None:
 
 
 def extract_etld_plus_one(hosts: pl.Series) -> pl.Series:
+    def _extract(host: str) -> str | None:
+        # Ignore comments
+        if host.startswith("#"):
+            return None
+        ext = _tld(host)
+        # If we failed to extract, return the original host
+        return ext.top_domain_under_public_suffix or host
+
     return pl.Series([
-        _tld(host).top_domain_under_public_suffix or host
-        for host in hosts
+        _extract(host) for host in hosts
     ])
 
 
 def prepare_list(in_files: list[str], out_file: str) -> None:
     """Prepare dataset from simple list format."""
-    df = pl.scan_csv(in_files, has_header=False, new_columns=["domain"])
+    df = pl.scan_csv(in_files, has_header=False, separator="\0", new_columns=["domain"])
     log.info(f"Input rows: {df.select(pl.len()).collect().item()}")
 
     with_tld = (
@@ -68,6 +75,7 @@ def prepare_list(in_files: list[str], out_file: str) -> None:
                 return_dtype=pl.Utf8
             ).alias("eTLD+1")
         ))
+        .filter(pl.col("eTLD+1").is_not_null())
         .drop("domain")
         .rename({"eTLD+1": "domain"})
         .unique()
