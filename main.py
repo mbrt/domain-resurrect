@@ -98,8 +98,14 @@ def iter_wat_records(wat_path: str) -> Iterator[bytes]:
 
 
 def etld1(url: str | None) -> str | None:
-    if not url or not url.startswith("http"):
+    if not url:
         return None
+
+    # Reject non-HTTP(S) URLs
+    url = url.strip()
+    if not url.startswith("http") and not url.startswith("//"):
+        return None
+
     try:
         # Fast path: parse host
         host = urlparse(url).hostname
