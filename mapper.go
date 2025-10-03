@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"compress/gzip"
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -18,11 +19,11 @@ import (
 
 	"github.com/bytedance/sonic"
 	"golang.org/x/net/publicsuffix"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
 	flushEvery  = 100_000
-	maxChanSize = 256
 	maxScanSize = 64 * 1024 * 1024
 )
 
@@ -44,23 +45,23 @@ var bufPool = sync.Pool{
 	},
 }
 
-// MapCounts tracks processing statistics
-type MapCounts struct {
-	Pages   int `json:"pages"`
-	Skipped int `json:"skipped"`
-	Emitted int `json:"emitted"`
+// Counts tracks processing statistics
+type Counts struct {
+	Pages   int
+	Skipped int
+	Emitted int
 }
 
 // Add combines two MapCounts
-func (m MapCounts) Add(other MapCounts) MapCounts {
-	return MapCounts{
+func (m Counts) Add(other Counts) Counts {
+	return Counts{
 		Pages:   m.Pages + other.Pages,
 		Skipped: m.Skipped + other.Skipped,
 		Emitted: m.Emitted + other.Emitted,
 	}
 }
 
-func (m MapCounts) String() string {
+func (m Counts) String() string {
 	return fmt.Sprintf("pages=%d skipped=%d emitted=%d", m.Pages, m.Skipped, m.Emitted)
 }
 
@@ -228,32 +229,24 @@ type DomainPair struct {
 
 // MapperWorker processes WAT files and writes results to Parquet
 type MapperWorker struct {
-	tmpDir     string
 	flushEvery int
 	batch      []DomainPair
-	counts     MapCounts
+	counts     Counts
 	outPath    string
 }
 
 // NewMapperWorker creates a new worker instance
-func NewMapperWorker(id int, tmpDir string, flushEvery int) (*MapperWorker, error) {
-	if err := os.MkdirAll(tmpDir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create tmp directory: %w", err)
-	}
-
-	outPath := filepath.Join(tmpDir, fmt.Sprintf("part_%d.parquet", id))
-
+func NewMapperWorker(outPath string, flushEvery int) (*MapperWorker, error) {
 	return &MapperWorker{
-		tmpDir:     tmpDir,
+		outPath:    outPath,
 		flushEvery: flushEvery,
 		batch:      make([]DomainPair, 0),
-		counts:     MapCounts{},
-		outPath:    outPath,
+		counts:     Counts{},
 	}, nil
 }
 
-// Run processes a WAT file and returns processing statistics
-func (w *MapperWorker) Run(watPath string) (MapCounts, error) {
+// Ingest processes a WAT file and returns processing statistics
+func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, error) {
 	reader, err := openWAT(watPath)
 	if err != nil {
 		return w.counts, fmt.Errorf("failed to open WAT file: %w", err)
@@ -267,6 +260,10 @@ func (w *MapperWorker) Run(watPath string) (MapCounts, error) {
 	scanner.Buffer(*buf, maxScanSize)
 
 	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return w.counts, ctx.Err()
+		}
+
 		line := scanner.Bytes()
 		if len(line) == 0 || line[0] != '{' {
 			continue
@@ -325,15 +322,6 @@ func (w *MapperWorker) flush() error {
 	return nil
 }
 
-// mapWATPath processes a single WAT file using a worker
-func mapWATPath(watPath, tmpDir string, id int) (MapCounts, error) {
-	worker, err := NewMapperWorker(id, tmpDir, flushEvery)
-	if err != nil {
-		return MapCounts{}, err
-	}
-	return worker.Run(watPath)
-}
-
 // mapPhase processes multiple WAT files in parallel
 func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limit int) error {
 	// Apply prefix to paths
@@ -351,7 +339,7 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 	if len(fullPaths) < workers {
 		workers = len(fullPaths)
 	}
-	chanSize := min(maxChanSize, workers+1)
+	chanSize := workers * 2
 
 	slog.Info("Starting map phase", "files", len(fullPaths), "workers", workers)
 
@@ -367,7 +355,7 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 	}
 
 	type result struct {
-		counts MapCounts
+		counts Counts
 		id     int
 		err    error
 	}
@@ -375,41 +363,71 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 	jobs := make(chan job, chanSize)
 	results := make(chan result, chanSize)
 
-	// Start workers
-	for w := 0; w < workers; w++ {
-		go func() {
-			for j := range jobs {
-				counts, err := mapWATPath(j.path, tmpDir, j.id)
-				results <- result{counts: counts, id: j.id, err: err}
-			}
-		}()
-	}
+	// Global context
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	// Send jobs
-	go func() {
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		// Send the jobs.
 		for i, path := range fullPaths {
-			jobs <- job{path: path, id: i + 1}
+			select {
+			case jobs <- job{path: path, id: i + 1}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 		close(jobs)
-	}()
+		return nil
+	})
 
-	// Collect results
-	allStats := MapCounts{}
-	for i := 0; i < len(fullPaths); i++ {
-		res := <-results
-		if res.err != nil {
-			slog.Error("Error processing file", "fileNum", res.id, "error", res.err)
-			continue
-		}
-		allStats = allStats.Add(res.counts)
+	// Run the workers in parallel.
+	for j := range workers {
+		g.Go(func() error {
+			outPath := filepath.Join(tmpDir, fmt.Sprintf("part_%d.parquet", j))
+			mapper, err := NewMapperWorker(outPath, flushEvery)
+			if err != nil {
+				return err
+			}
 
-		// Log progress every 10 files or at the end
-		// if res.id%10 == 0 || res.id == len(fullPaths) {
-		slog.Info("Map progress", "completed", res.id, "total", len(fullPaths), "stats", allStats.String())
+			for job := range jobs {
+				if err := ctx.Err(); err != nil {
+					return err // Early exit
+				}
+				counts, err := mapper.Ingest(ctx, job.path)
+				results <- result{counts: counts, id: j, err: err}
+			}
+			return nil
+		})
 	}
+	g.Go(func() error {
+		// Consume the results
+		// Collect results
+		allStats := Counts{}
+		for i := 0; i < len(fullPaths); i++ {
+			var res result
+			select {
+			case res = <-results:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if res.err != nil {
+				slog.Error("Error processing file", "fileNum", res.id, "error", res.err)
+				continue
+			}
+			allStats = allStats.Add(res.counts)
 
-	slog.Info("Map phase completed", "stats", allStats.String())
-	return nil
+			// Log progress every 10 files or at the end
+			if res.id%10 == 0 || res.id == len(fullPaths) {
+				slog.Info("Map progress", "completed", res.id, "total", len(fullPaths), "stats", allStats.String())
+			}
+		}
+		slog.Info("Map phase completed", "stats", allStats.String())
+		return nil
+	})
+
+	// Wait for all goroutines to finish
+	return g.Wait()
 }
 
 // run executes the main application logic
