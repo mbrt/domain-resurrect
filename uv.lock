@@ -402,12 +402,12 @@ dependencies = [
     { name = "fasttld" },
     { name = "fsspec" },
     { name = "idna" },
+    { name = "networkx" },
     { name = "polars" },
     { name = "pyarrow" },
     { name = "requests" },
     { name = "rich" },
     { name = "s3fs" },
-    { name = "scikit-learn" },
     { name = "tldextract" },
     { name = "tqdm" },
 ]
@@ -418,6 +418,7 @@ notebook = [
     { name = "ipython" },
     { name = "numpy" },
     { name = "pip" },
+    { name = "scikit-learn" },
     { name = "scipy" },
     { name = "seaborn" },
 ]
@@ -435,6 +436,7 @@ requires-dist = [
     { name = "idna", specifier = ">=3.10" },
     { name = "ipykernel", marker = "extra == 'notebook'", specifier = ">=6.0.0" },
     { name = "ipython", marker = "extra == 'notebook'", specifier = ">=9.5.0" },
+    { name = "networkx", specifier = ">=3.5" },
     { name = "numpy", marker = "extra == 'notebook'", specifier = ">=2.3.3" },
     { name = "pip", marker = "extra == 'notebook'", specifier = ">=25.2" },
     { name = "polars", specifier = ">=1.32.3" },
@@ -443,7 +445,7 @@ requires-dist = [
     { name = "requests", specifier = ">=2.32.5" },
     { name = "rich", specifier = ">=14.1.0" },
     { name = "s3fs", specifier = ">=2025.7.0" },
-    { name = "scikit-learn", specifier = ">=1.7.2" },
+    { name = "scikit-learn", marker = "extra == 'notebook'", specifier = ">=1.7.2" },
     { name = "scipy", marker = "extra == 'notebook'", specifier = ">=1.16.2" },
     { name = "seaborn", marker = "extra == 'notebook'", specifier = ">=0.13.2" },
     { name = "tldextract", specifier = ">=5.3.0" },
@@ -953,6 +955,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/83/f8/51569ac65d696c8ecbee95938f89d4abf00f47d58d48f6fbabfe8f0baefe/nest_asyncio-1.6.0.tar.gz", hash = "sha256:6f172d5449aca15afd6c646851f4e31e02c598d553a667e38cafa997cfec55fe", size = 7418 }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a0/c4/c2971a3ba4c6103a3d10c4b0f24f461ddc027f0f09763220cf35ca1401b3/nest_asyncio-1.6.0-py3-none-any.whl", hash = "sha256:87af6efd6b5e897c81050477ef65c62e2b2f35d51703cae01aff2905b1852e1c", size = 5195 },
+]
+
+[[package]]
+name = "networkx"
+version = "3.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/6c/4f/ccdb8ad3a38e583f214547fd2f7ff1fc160c43a75af88e6aec213404b96a/networkx-3.5.tar.gz", hash = "sha256:d4c6f9cf81f52d69230866796b82afbccdec3db7ae4fbd1b65ea750feed50037", size = 2471065 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/eb/8d/776adee7bbf76365fdd7f2552710282c79a4ead5d2a46408c9043a2b70ba/networkx-3.5-py3-none-any.whl", hash = "sha256:0030d386a9a06dee3565298b4a734b68589749a544acbb6c412dc9e2489ec6ec", size = 2034406 },
 ]
 
 [[package]]
