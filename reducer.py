@@ -54,22 +54,30 @@ def init_logs(file: Path) -> None:
     log.addHandler(file_handler)
 
 
-def aggregate(out: Path, tmp: Path) -> None:
-    infiles = tmp.glob("part_*.parquet")
-    log.info(f"[aggregate] files={len(list(infiles))}")
+def aggregate(out_dir: Path, tmp: Path) -> None:
+    infiles = list(tmp.glob("part_*.parquet"))
+    log.info(f"[aggregate] files={len(infiles)}")
 
-    out.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp_out = out_dir / "edges.tmp.parquet"
+    out = out_dir / "edges.parquet"
+    df1, rest = infiles[0], infiles[1:]
 
-    map_df = pl.scan_parquet(tmp / "part_*.parquet")
-    edges = (
-        map_df.group_by("src_dom", "tgt_dom")
-        .agg(pl.col("count").sum().alias("count"))
-    )
-    edges.sink_parquet(
-        out / "edges.parquet",
-        compression="snappy",
-        engine="streaming",
-    )
+    with make_progress() as progress:
+        for df2 in progress.track(rest, description="[aggregate] Merging"):
+            map_df = pl.scan_parquet([df1, df2])
+            edges = (
+                map_df.group_by("src_dom", "tgt_dom")
+                .agg(pl.col("count").sum().alias("count"))
+            )
+            edges.sink_parquet(
+                tmp_out,
+                compression="snappy",
+                engine="streaming",
+            )
+            os.rename(tmp_out, out)  # atomic replace
+            df1 = out  # next iteration
+
     log.info(f"[aggregate] done")
 
 
