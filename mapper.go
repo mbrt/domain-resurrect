@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"strings"
+	"sync"
 
 	"github.com/bytedance/sonic"
 	"golang.org/x/net/publicsuffix"
@@ -22,6 +23,7 @@ import (
 const (
 	flushEvery  = 100_000
 	maxChanSize = 256
+	maxScanSize = 64 * 1024 * 1024
 )
 
 // Flags
@@ -34,6 +36,13 @@ var (
 	prefix     = flag.String("prefix", "s3://commoncrawl/", "Prefix for WAT files")
 	cpuprofile = flag.String("cpuprofile", "", "CPU profile output file")
 )
+
+var bufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 0, 64*1024)
+		return &buf
+	},
+}
 
 // MapCounts tracks processing statistics
 type MapCounts struct {
@@ -253,8 +262,10 @@ func (w *MapperWorker) Run(watPath string) (MapCounts, error) {
 
 	scanner := bufio.NewScanner(reader)
 	// Make sure the scanner can scan big entries.
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 64*1024*1024)
+	buf := bufPool.Get().(*[]byte)
+	defer bufPool.Put(buf)
+	scanner.Buffer(*buf, maxScanSize)
+
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(line) == 0 || line[0] != '{' {
