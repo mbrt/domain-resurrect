@@ -203,7 +203,7 @@ func readWATpaths(ctx context.Context, pathsURI string) ([]string, error) {
 
 	// Check if file is gzipped
 	if strings.HasSuffix(pathsURI, ".gz") {
-		gzReader, err := gzip.NewReader(file)
+		gzReader, err := gzip.NewReader(tracker)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create gzip reader: %w", err)
 		}

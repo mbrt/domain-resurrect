@@ -21,4 +21,4 @@ wget https://data.commoncrawl.org/${WAT_PATH}
 ```
 
 After the data is available, you can more quickly test by running
-`hack/local-run.sh`.
+`hack/run-local.sh`.
