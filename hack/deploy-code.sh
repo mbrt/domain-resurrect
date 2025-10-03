@@ -23,8 +23,10 @@ CODE=(
     uv.lock
     .python-version
     pyproject.toml
+    hack/run-full.sh
 )
 
 for file in "${CODE[@]}"; do
-    aws s3 cp "$file" "s3://$BUCKET_NAME/code/$file"
+    dest_name=$(basename "$file")
+    aws s3 cp "$file" "s3://$BUCKET_NAME/code/$dest_name"
 done

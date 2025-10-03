@@ -46,6 +46,8 @@ def aggregate(out: Path, tmp: Path) -> None:
     infiles = tmp.glob("part_*.parquet")
     log.info(f"[aggregate] files={len(list(infiles))}")
 
+    out.mkdir(parents=True, exist_ok=True)
+
     map_df = pl.scan_parquet(tmp / "part_*.parquet")
     edges = (
         map_df.group_by("src_dom", "tgt_dom")
@@ -57,6 +59,8 @@ def aggregate(out: Path, tmp: Path) -> None:
 
 def page_rank(out: Path) -> None:
     log.info(f"[page_rank] start")
+
+    out.mkdir(parents=True, exist_ok=True)
 
     edges = pl.scan_parquet(out / "edges.parquet")
     # Node set
