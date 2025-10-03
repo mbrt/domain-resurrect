@@ -24,11 +24,12 @@ log = logging.getLogger('rich')
 
 
 @click.command()
-@click.option('--in-dir', required=True, type=click.Path(), help='Input directory')
+@click.option('--edges-dir', required=True, type=click.Path(), help='Input directory')
+@click.option('--ranks-dir', required=True, type=click.Path(), help='Input directory')
 @click.option('--domain', required=True, help='Domain to check')
-def main(in_dir: str, domain: str):
-    edges_files = sorted(list(Path(in_dir).glob('**/edges.parquet')))
-    log.info(f"Loading {len(edges_files)} parquet files from {in_dir}")
+def main(edges_dir: str, ranks_dir: str, domain: str):
+    edges_files = sorted(list(Path(edges_dir).glob('**/*.parquet')))
+    log.info(f"Loading {len(edges_files)} parquet files from {edges_dir}")
 
     # Load edges
     edges = pl.scan_parquet(edges_files)
@@ -40,12 +41,17 @@ def main(in_dir: str, domain: str):
     log.info(f"Number of sources for {domain}: {num_sources}")
 
     # Load ranks
-    ranks = pl.scan_parquet(Path(in_dir) / 'ranks' / '*.parquet')
+    ranks = pl.scan_parquet(Path(ranks_dir) / '*.parquet')
 
     top_sources = (
-        edges.filter(pl.col('tgt_dom') == domain)
+        edges
+        .filter(pl.col('tgt_dom') == domain)
         .join(ranks, left_on='src_dom', right_on='domain', how='left')
-        .sort('count', descending=True)
+        .with_columns(
+            (pl.col('score') * pl.col('count') / pl.col('out_weight'))
+            .alias('contrib')
+        )
+        .sort('contrib', descending=True)
         .select(['src_dom', 'count', 'out_weight', 'rank'])
         .limit(20)
         .collect()

@@ -593,12 +593,14 @@ def prepare_trust(out_dir: Path, shards: int, trusted_file: Path) -> None:
 def compute_trust_contribs(
     edges: pl.LazyFrame,
     nodes: pl.LazyFrame,
+    spam_weight: float = 0.1,
 ) -> pl.LazyFrame:
     """Perform one iteration of a biased PageRank algorithm.
 
     Args:
         edges: LazyFrame with columns src_dom, tgt_dom, count
-        nodes: LazyFrame with columns node, score, bias
+        nodes: LazyFrame with columns node, score, out_weight, bias, spamicity
+        spam_weight: minimum weight to assign to spammy nodes contributions
 
     Returns:
         LazyFrame with columns tgt_dom, contrib
@@ -607,7 +609,10 @@ def compute_trust_contribs(
         edges
         .join(nodes, left_on="src_dom", right_on="node")
         .with_columns(
-            (pl.col("score") * pl.col("count") / pl.col("out_weight"))
+            (
+                pl.col("score") * pl.col("count") / pl.col("out_weight")
+                * (1.0 - spam_weight * pl.col("spamicity"))
+            )
             .alias("contrib"),
         )
         .group_by("tgt_dom")
@@ -620,7 +625,7 @@ def compute_trust_contribs(
 def update_trust_scores(
     nodes: pl.LazyFrame,
     contribs: pl.LazyFrame,
-    damping: float = 0.85,
+    damping: float,
 ) -> pl.LazyFrame:
     """Update node scores based on contributions and bias.
 
