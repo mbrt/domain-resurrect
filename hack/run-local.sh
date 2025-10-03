@@ -9,7 +9,7 @@ echo "Output dir: ${OUT_DIR}"
 
 go build -o mapper .
 ./mapper --wat-paths="data/wat-3.paths.gz" \
-    --tmp="$OUT_DIR/map" --out="$OUT_DIR" --prefix="$(pwd)" \
+    --out="$OUT_DIR" --prefix="$(pwd)" \
     "$@"
 
-uv run ./reducer.py --in-dir="${OUT_DIR}/map" --out-dir="${OUT_DIR}"
+uv run ./reducer.py --in-dir="${OUT_DIR}/map" --out-dir="${OUT_DIR}/reduce"

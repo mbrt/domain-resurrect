@@ -10,7 +10,7 @@ mkdir -p out/logs
 LOG_FILE=out/logs/$(date +%Y%m%d-%H%M%S).log
 
 ./mapper \
-    --out out/map --tmp out/map \
+    --out out/map \
     --prefix s3://commoncrawl/ \
     --wat-paths s3://commoncrawl/crawl-data/CC-MAIN-2025-33/wat.paths.gz \
     --log-file "${LOG_FILE}"

@@ -38,7 +38,6 @@ const (
 var (
 	watPaths   = flag.String("wat-paths", "", "WAT paths file (required)")
 	out        = flag.String("out", "", "Output directory (required)")
-	tmp        = flag.String("tmp", "/tmp/domres/map", "Temporary directory")
 	workers    = flag.Int("workers", runtime.NumCPU(), "Number of workers")
 	limit      = flag.Int("limit", 0, "Limit number of WAT files (0 = no limit)")
 	prefix     = flag.String("prefix", "s3://amazonaws.com/commoncrawl/", "Prefix for WAT files")
@@ -427,7 +426,7 @@ type mapResult struct {
 func mapPhase(
 	ctx context.Context,
 	watPaths []string,
-	tmpDir string,
+	outDir string,
 	workers int,
 	prefix string,
 	limit int,
@@ -448,9 +447,9 @@ func mapPhase(
 
 	slog.Info("Starting map phase", "files", len(watPaths), "workers", workers)
 
-	// Create tmp directory
-	if err := os.MkdirAll(tmpDir, 0755); err != nil {
-		return fmt.Errorf("failed to create tmp directory: %w", err)
+	// Create out directory
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		return fmt.Errorf("failed to create out directory: %w", err)
 	}
 
 	jobs := make(chan mapJob, chanSize)
@@ -477,7 +476,7 @@ func mapPhase(
 			if err != nil {
 				return fmt.Errorf("failed to create PathReader: %w", err)
 			}
-			outPath := filepath.Join(tmpDir, fmt.Sprintf("part_%d.parquet", j))
+			outPath := filepath.Join(outDir, fmt.Sprintf("part_%d.parquet", j))
 			mapper, err := NewMapperWorker(pr, outPath, flushEvery)
 			if err != nil {
 				return err
@@ -607,7 +606,7 @@ func run() error {
 	}
 
 	// Run map phase
-	if err := mapPhase(ctx, paths, *tmp, *workers, *prefix, *limit); err != nil {
+	if err := mapPhase(ctx, paths, *out, *workers, *prefix, *limit); err != nil {
 		return fmt.Errorf("map phase failed: %w", err)
 	}
 

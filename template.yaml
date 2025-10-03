@@ -150,8 +150,9 @@ Resources:
           su --session-command \
             'curl -LsSf https://astral.sh/uv/install.sh | sh' \
             - ubuntu
-          aws s3 cp --recursive s3://${S3Bucket}/code /home/ubuntu
-          chown -R ubuntu:ubuntu /home/ubuntu
+          # Only if the bucket already has the code
+          # aws s3 cp --recursive s3://${S3Bucket}/code /home/ubuntu
+          # chown -R ubuntu:ubuntu /home/ubuntu
 
   VMInstanceProfile:
     Type: AWS::IAM::InstanceProfile

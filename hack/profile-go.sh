@@ -6,7 +6,7 @@ OUT_DIR=$(mktemp -d)
 
 go build -o mapper .
 ./mapper --wat-paths="data/wat-3.paths.gz" \
-    --tmp="$OUT_DIR" --out="$OUT_DIR" --prefix="$(pwd)" \
+    --out="$OUT_DIR" --prefix="$(pwd)" \
     --cpuprofile="$OUT_DIR/cpu.prof" \
     "$@"
 
