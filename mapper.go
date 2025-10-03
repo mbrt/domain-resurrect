@@ -20,6 +20,7 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/parquet-go/parquet-go"
+	"github.com/parquet-go/parquet-go/compress/snappy"
 	"golang.org/x/net/publicsuffix"
 	"golang.org/x/sync/errgroup"
 )
@@ -210,9 +211,9 @@ type WATParseResult struct {
 
 // DomainPair represents a relationship between two domains.
 type DomainPair struct {
-	SourceDomain string `parquet:"src_dom,snappy"`
-	TargetDomain string `parquet:"tgt_dom,snappy"`
-	Count        int    `parquet:"count,snappy"`
+	SourceDomain string `parquet:"src_dom"`
+	TargetDomain string `parquet:"tgt_dom"`
+	Count        int    `parquet:"count"`
 }
 
 // MapperWorker processes WAT files and writes results to Parquet
@@ -231,7 +232,7 @@ func NewMapperWorker(pr PathReader, outPath string, flushEvery int) (*MapperWork
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
 	schema := parquet.SchemaOf(new(DomainPair))
-	pw := parquet.NewGenericWriter[DomainPair](w, schema)
+	pw := parquet.NewGenericWriter[DomainPair](w, schema, parquet.Compression(&snappy.Codec{}))
 	return &MapperWorker{
 		pr:         pr,
 		flushEvery: flushEvery,
@@ -285,14 +286,14 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 		}
 
 		if len(w.batch) >= w.flushEvery {
-			if err := w.flush(); err != nil {
+			if err := w.writeBatch(false); err != nil {
 				return w.counts, fmt.Errorf("failed to flush batch: %w", err)
 			}
 		}
 	}
 
 	// Flush remaining records
-	if err := w.flush(); err != nil {
+	if err := w.writeBatch(true); err != nil {
 		return w.counts, fmt.Errorf("failed to flush final batch: %w", err)
 	}
 
@@ -313,14 +314,22 @@ func (w *MapperWorker) openWAT(ctx context.Context, watPath string) (io.ReadClos
 	return file, nil
 }
 
-// flush moves the current batch to allRecords and clears the batch
-func (w *MapperWorker) flush() error {
+// writeBatch moves the current batch to allRecords and clears the batch
+func (w *MapperWorker) writeBatch(flush bool) error {
 	if len(w.batch) == 0 {
 		return nil
 	}
-	_, err := w.writer.Write(w.batch)
+	if _, err := w.writer.Write(w.batch); err != nil {
+		return err
+	}
+	if flush {
+		if err := w.writer.Flush(); err != nil {
+			return err
+		}
+	}
+
 	w.batch = w.batch[:0] // Clear batch
-	return err
+	return nil
 }
 
 // Set up worker pool
