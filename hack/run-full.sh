@@ -2,13 +2,33 @@
 
 set -euxo pipefail
 
-chmod +x ./mapper
 
 export AWS_REGION=us-east-1
+LOG_FILE=out/logs/$(date +%Y%m%d-%H%M%S).log
+TRUST_DIR=out/trust
 
 mkdir -p out/logs
-LOG_FILE=out/logs/$(date +%Y%m%d-%H%M%S).log
 
+# Download and prepare trust datasets
+mkdir -p "${TRUST_DIR}"
+wget -O "${TRUST_DIR}/majestic_million.csv" https://downloads.majestic.com/majestic_million.csv
+wget -O "${TRUST_DIR}/dangerous.txt" https://dangerous.domains/list.txt
+wget -O "${TRUST_DIR}/spamdomains.txt" https://raw.githubusercontent.com/tsirolnik/spam-domains-list/refs/heads/master/spamdomains.txt
+wget -O "${TRUST_DIR}/toxic.txt" https://www.stopforumspam.com/downloads/toxic_domains_whole_filtered_1000.txt
+
+uv run ./prepare_trust_dataset.py \
+    --format majestic \
+    --out "${TRUST_DIR}/trusted.parquet" \
+    --log-file "${LOG_FILE}" \
+    ${TRUST_DIR}/majestic_million.csv
+
+uv run ./prepare_trust_dataset.py \
+    --format list \
+    --out "${TRUST_DIR}/untrusted.parquet" \
+    --log-file "${LOG_FILE}" \
+    ${TRUST_DIR}/*.txt
+
+chmod +x ./mapper
 ./mapper \
     --out out/map \
     --prefix s3://commoncrawl/ \
@@ -18,6 +38,9 @@ LOG_FILE=out/logs/$(date +%Y%m%d-%H%M%S).log
 uv run ./reducer.py \
     --in-dir out/map \
     --out-dir out/reduce \
+    --shards 64 \
+    --untrusted "${TRUST_DIR}/untrusted.parquet" \
+    --trusted "${TRUST_DIR}/trusted.parquet" \
     --log-file "${LOG_FILE}"
 
 aws s3 cp --recursive out/reduce "s3://${S3_BUCKET_NAME}/out/reduce"

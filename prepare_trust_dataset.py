@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import logging
+from pathlib import Path
 
 import click
 import polars as pl
@@ -28,6 +29,25 @@ log = logging.getLogger('rich')
 _tld = tldextract.TLDExtract(suffix_list_urls=[])
 
 
+def init_logs(verbose: bool, log_file: str | None) -> None:
+    if verbose:
+        log.setLevel(logging.DEBUG)
+    if not log_file:
+        return
+
+    file = Path(log_file)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file_handler = logging.FileHandler(
+        file,
+        mode="a",
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(message)s"),
+    )
+    log.addHandler(file_handler)
+
+
 def extract_etld_plus_one(hosts: pl.Series) -> pl.Series:
     return pl.Series([
         _tld(host).top_domain_under_public_suffix or host
@@ -35,9 +55,9 @@ def extract_etld_plus_one(hosts: pl.Series) -> pl.Series:
     ])
 
 
-def prepare_list(in_file: str, out_file: str) -> None:
+def prepare_list(in_files: list[str], out_file: str) -> None:
     """Prepare dataset from simple list format."""
-    df = pl.scan_csv(in_file, has_header=False, new_columns=["domain"])
+    df = pl.scan_csv(in_files, has_header=False, new_columns=["domain"])
     log.info(f"Input rows: {df.select(pl.len()).collect().item()}")
 
     with_tld = (
@@ -56,9 +76,9 @@ def prepare_list(in_file: str, out_file: str) -> None:
     with_tld.sink_parquet(out_file, compression="snappy")
 
 
-def prepare_majestic(in_file: str, out_file: str) -> None:
+def prepare_majestic(in_files: list[str], out_file: str) -> None:
     """Prepare dataset from Majestic format."""
-    df = pl.scan_csv(in_file)
+    df = pl.scan_csv(in_files)
     log.info(f"Input rows: {df.select(pl.len()).collect().item()}")
 
     tot_subnets = df.select("RefSubNets").sum().collect().item()
@@ -93,14 +113,23 @@ def prepare_majestic(in_file: str, out_file: str) -> None:
 
 
 @click.command()
-@click.argument("in_file", type=click.Path(exists=True, dir_okay=False))
-@click.argument("out_file", type=click.Path(dir_okay=False))
+@click.option("--out", type=click.Path(dir_okay=False), required=True)
 @click.option('--format', type=click.Choice(['majestic', 'list']), required=True, help='Input file format')
-def main(in_file: str, out_file: str, format: str) -> None:
+@click.option('--log-file', default=None, type=click.Path(), help='Log file')
+@click.option('--verbose', is_flag=True, help='Enable verbose logging')
+@click.argument("in_files", type=click.Path(exists=True, dir_okay=False), nargs=-1, required=True)
+def main(
+    out: str,
+    format: str,
+    in_files: tuple[str],
+    log_file: str | None,
+    verbose: bool,
+) -> None:
+    init_logs(verbose, log_file)
     if format == 'majestic':
-        prepare_majestic(in_file, out_file)
+        prepare_majestic(list(in_files), out)
     else:
-        prepare_list(in_file, out_file)
+        prepare_list(list(in_files), out)
 
 
 if __name__ == "__main__":
