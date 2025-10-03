@@ -121,7 +121,7 @@ Resources:
   VM:
     Type: AWS::EC2::Instance
     Properties:
-      InstanceType: c5ad.8xlarge
+      InstanceType: c6id.8xlarge
       ImageId: ami-0360c520857e3138f  # Ubuntu 24.04
       IamInstanceProfile: !Ref VMInstanceProfile
       SubnetId: !Ref PrivateSubnet1
@@ -130,6 +130,11 @@ Resources:
       Tags:
         - Key: Name
           Value: !Sub ${Purpose}-vm
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvdb
+          Ebs:
+            VolumeSize: 4096  # 4TiB
+            VolumeType: gp3
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
