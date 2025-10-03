@@ -299,7 +299,6 @@ def compute_spamicity_contribs(
     Returns:
         LazyFrame with columns tgt_dom, contrib
     """
-    # Compute the out-degree (sum of weights) for each source node
     contribs = (
         edges
         .join(nodes, left_on="src_dom", right_on="node")
@@ -373,7 +372,9 @@ def add_spamicity_bias(nodes: pl.LazyFrame, untrusted: pl.LazyFrame) -> tuple[pl
     not_norm = (
         nodes
         .join(untrusted, left_on="node", right_on="domain", how="left")
-        .fill_null(strategy="zero")
+        .with_columns(
+            pl.col("untrusted").fill_null(strategy="zero")
+        )
     )
     # Normalize untrusted counts to get bias and initial score
     N = (
@@ -442,14 +443,24 @@ def spamicity_iter(out_dir: Path, shards: int, damping: float) -> None:
         dfio.delete("contribs")
 
 
+def compute_spam_score_th(nodes: pl.LazyFrame, damping: float) -> float:
+    num_spam_seeds = (
+        nodes
+        .filter(pl.col("bias") > 0)
+        .select(pl.len())
+        .collect().item()
+    )
+    return (1.0 - damping) / num_spam_seeds
+
+
 def spamicity(
         out_dir: Path,
         untrusted: Path,
         shards: int,
         n_iter: int,
         damping: float = 0.85,
-) -> float:
-    bias = prepare_spamicity(out_dir, shards, untrusted)
+) -> None:
+    prepare_spamicity(out_dir, shards, untrusted)
 
     log.info(f"[spamicity] start iterations, {n_iter=}")
     with make_progress() as progress:
@@ -457,13 +468,25 @@ def spamicity(
             range(n_iter), description="running spamicity pass",
         ):
             log.info(f"[spamicity] iteration {i+1}/{n_iter}")
-            spamicity_iter(out_dir, shards, damping=0.85)
+            spamicity_iter(out_dir, shards, damping)
 
-    min_spam_score = bias * (1 - damping)
-    log.info(f"[spamicity] done: min_spam_score={min_spam_score}")
+    log.info(f"[spamicity] normalizing scores")
+    # Normalize final scores to [0, 1], where 1 is everything above the
+    # max_spam_score
+    dfio = PartitionedIO(out_dir, shards)
+    nodes = dfio.load("nodes_spamicity")
+    spam_score_thresh = compute_spam_score_th(nodes, damping)
+    log.info(f"[spamicity] {spam_score_thresh=}")
 
-    # TODO: use the bias value to adjust trust scores
-    return min_spam_score
+    normalized = (
+        nodes
+        .with_columns(
+            (pl.col("score") / spam_score_thresh).alias("norm_score"),
+        )
+    )
+    dfio.save(normalized, "nodes_spamicity_tmp", shard_by="node")
+    dfio.rename("nodes_spamicity_tmp", "nodes_spamicity")
+    log.info(f"[spamicity] done")
 
 
 def add_trust_score(
@@ -501,16 +524,20 @@ def add_trust_score(
     )
     scored = (
         not_norm
-        .fill_null(min_score)
         .with_columns(
-            (pl.col("trust_score") / tot_score *
-             trusted_ratio).alias("trust_score"),
+            (
+                pl.col("trust_score").fill_null(min_score)
+                / tot_score * trusted_ratio
+            )
+            .alias("trust_score"),
         )
     )
     return scored
 
 
 def normalize_spamicity_score(nodes: pl.LazyFrame) -> pl.LazyFrame:
+    # Spamicity scores go from 0 to 1+, where 1 is the threshold for certain
+    # spam. We can normalize them to [0, 1] by capping the max to 1.
     bounds = (
         nodes.select(
             pl.col("spamicity_score").min().alias("min"),
@@ -519,15 +546,13 @@ def normalize_spamicity_score(nodes: pl.LazyFrame) -> pl.LazyFrame:
         .collect()
     )
     min_score, max_score = bounds["min"][0], bounds["max"][0]
-    score_range = max_score - min_score
     log.info(f"[trust_rank] spamicity ({min_score=}, {max_score=})")
 
-    # Normalize to [0, 1]
+    # Clip to [0, 1]
     normalized = (
         nodes
         .with_columns(
-            (pl.col("spamicity_score") / score_range + min_score)
-            .alias("spamicity_score"),
+            pl.col("spamicity_score").clip(0, 1)
         )
     )
     return normalized
@@ -536,11 +561,15 @@ def normalize_spamicity_score(nodes: pl.LazyFrame) -> pl.LazyFrame:
 def prepare_trust(out_dir: Path, shards: int, trusted_file: Path) -> None:
     log.info(f"[trust_rank] prepare, {shards=}, {trusted_file=}")
 
-    trusted = pl.scan_parquet(trusted_file)
+    # Clean up possible previous runs
     dfio = PartitionedIO(out_dir, shards)
+    dfio.delete("nodes_trust")
+
+    trusted = pl.scan_parquet(trusted_file)
     nodes = (
         dfio.load("nodes_spamicity")
-        .rename({"score": "spamicity_score"})
+        .rename({"norm_score": "spamicity_score"})
+        .select(["node", "out_weight", "spamicity_score"])
     )
 
     trust_scored = add_trust_score(nodes, trusted)
@@ -561,12 +590,137 @@ def prepare_trust(out_dir: Path, shards: int, trusted_file: Path) -> None:
     dfio.save(scored, "nodes_trust", shard_by="node")
 
 
-def trust_rank(out_dir: Path, trusted: Path, shards: int, n_iter: int) -> None:
+def compute_trust_contribs(
+    edges: pl.LazyFrame,
+    nodes: pl.LazyFrame,
+) -> pl.LazyFrame:
+    """Perform one iteration of a biased PageRank algorithm.
+
+    Args:
+        edges: LazyFrame with columns src_dom, tgt_dom, count
+        nodes: LazyFrame with columns node, score, bias
+
+    Returns:
+        LazyFrame with columns tgt_dom, contrib
+    """
+    contribs = (
+        edges
+        .join(nodes, left_on="src_dom", right_on="node")
+        .with_columns(
+            (pl.col("score") * pl.col("count") / pl.col("out_weight"))
+            .alias("contrib"),
+        )
+        .group_by("tgt_dom")
+        .agg(pl.sum("contrib").alias("contrib"))
+        .select(["tgt_dom", "contrib"])
+    )
+    return contribs
+
+
+def update_trust_scores(
+    nodes: pl.LazyFrame,
+    contribs: pl.LazyFrame,
+    damping: float = 0.85,
+) -> pl.LazyFrame:
+    """Update node scores based on contributions and bias.
+
+    Args:
+        nodes: LazyFrame with columns node, bias, out_weight
+        contribs: LazyFrame with columns tgt_dom, contrib
+        damping: damping factor
+
+    Returns:
+        LazyFrame with columns node, score, bias
+    """
+    # Contributions may have multiple entries per target, sum them up
+    contribs = (
+        contribs.group_by("tgt_dom")
+        .agg(pl.col("contrib").sum().alias("contrib"))
+    )
+    updated = (
+        nodes
+        .join(contribs, left_on="node", right_on="tgt_dom", how="left")
+        .with_columns(
+            (
+                damping * pl.col("contrib").fill_null(strategy="zero")
+                + (1 - damping) * pl.col("bias")
+            )
+            .alias("score")
+        )
+        .drop("contrib")
+    )
+    return updated
+
+
+def trust_rank_iter(out_dir: Path, shards: int, damping: float) -> None:
+    with make_progress() as progress:
+        for shard in progress.track(range(shards), description="computing contribs"):
+            dfio = PartitionedIO(out_dir, shards, shard=shard)
+            edges = dfio.load("edges", shard=shard)
+            nodes = dfio.load("nodes_trust", shard=shard)
+            contribs = compute_trust_contribs(edges, nodes)
+            dfio.save(contribs, "contribs", shard_by="tgt_dom")
+
+        for shard in progress.track(range(shards), description="updating scores"):
+            dfio = PartitionedIO(out_dir, shards, shard=shard)
+            contribs = dfio.load("contribs", shard=shard)
+            nodes = dfio.load("nodes_trust", shard=shard)
+            updated = update_trust_scores(nodes, contribs, damping)
+            dfio.save(updated, "nodes_trust_new")
+
+        # Clean up contribs and rotate nodes
+        dfio = PartitionedIO(out_dir, shards)
+        dfio.rename("nodes_trust_new", "nodes_trust")
+        dfio.delete("contribs")
+
+
+def trust_rank(
+        out_dir: Path,
+        trusted: Path,
+        shards: int,
+        n_iter: int,
+        damping: float = 0.85,
+) -> None:
     prepare_trust(out_dir, shards, trusted)
+
+    log.info(f"[trust_rank] start iterations, {n_iter=}")
+    with make_progress() as progress:
+        for i in progress.track(
+            range(n_iter), description="running trust_rank pass",
+        ):
+            log.info(f"[trust_rank] iteration {i+1}/{n_iter}")
+            trust_rank_iter(out_dir, shards, damping)
 
 
 def sort_ranks(out_dir: Path, shards: int) -> None:
-    pass
+    log.info(f"[sort_ranks] start, {shards=}")
+
+    # Clean up possible previous runs
+    dfio = PartitionedIO(out_dir, shards)
+    dfio.delete("domain_ranks")
+
+    all_nodes = dfio.load("nodes_trust")
+    ranked = (
+        all_nodes
+        .sort("score", descending=True)
+        .rename({"node": "domain"})
+        .with_columns(
+            pl.arange(1, pl.len() + 1).alias("rank")
+        )
+        .select(["rank", "domain", "out_weight", "score", "spamicity"])
+    )
+    # Sink to partitions based on size
+    ranked.sink_parquet(
+        pl.PartitionMaxSize(
+            base_path=out_dir / "domain_ranks",
+            max_size=10_000_000,
+        ),
+        compression="snappy",
+        engine="streaming",
+        mkdir=True,
+    )
+
+    log.info(f"[sort_ranks] done")
 
 
 @click.command()
