@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/bytedance/sonic"
+	"github.com/parquet-go/parquet-go"
 	"golang.org/x/net/publicsuffix"
 	"golang.org/x/sync/errgroup"
 )
@@ -227,9 +228,9 @@ type WATParseResult struct {
 
 // DomainPair represents a relationship between two domains.
 type DomainPair struct {
-	SourceDomain string `parquet:"src_dom"`
-	TargetDomain string `parquet:"tgt_dom"`
-	Count        int    `parquet:"count"`
+	SourceDomain string `parquet:"src_dom,snappy"`
+	TargetDomain string `parquet:"tgt_dom,snappy"`
+	Count        int    `parquet:"count,snappy"`
 }
 
 // MapperWorker processes WAT files and writes results to Parquet
@@ -237,17 +238,27 @@ type MapperWorker struct {
 	flushEvery int
 	batch      []DomainPair
 	counts     Counts
-	outPath    string
+	writer     *parquet.GenericWriter[DomainPair]
 }
 
 // NewMapperWorker creates a new worker instance
 func NewMapperWorker(outPath string, flushEvery int) (*MapperWorker, error) {
+	w, err := os.Create(outPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create output file: %w", err)
+	}
+	schema := parquet.SchemaOf(new(DomainPair))
+	pw := parquet.NewGenericWriter[DomainPair](w, schema)
 	return &MapperWorker{
-		outPath:    outPath,
 		flushEvery: flushEvery,
 		batch:      make([]DomainPair, 0),
 		counts:     Counts{},
+		writer:     pw,
 	}, nil
+}
+
+func (w *MapperWorker) Close() error {
+	return w.writer.Close()
 }
 
 // Ingest processes a WAT file and returns processing statistics
@@ -280,14 +291,14 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 			w.counts.Skipped++
 			continue
 		}
-		for tgtDom := range parsed.TargetDomains {
+		for tgtDom, count := range parsed.TargetDomains {
 			w.batch = append(w.batch, DomainPair{
 				TargetDomain: tgtDom,
 				SourceDomain: parsed.SourceDomain,
-				Count:        parsed.TargetDomains[tgtDom],
+				Count:        count,
 			})
+			w.counts.Emitted += count
 		}
-		w.counts.Emitted += len(parsed.TargetDomains)
 
 		if len(w.batch) >= w.flushEvery {
 			if err := w.flush(); err != nil {
@@ -304,30 +315,14 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 	return w.counts, scanner.Err()
 }
 
-// flush writes the current batch to Parquet file
+// flush moves the current batch to allRecords and clears the batch
 func (w *MapperWorker) flush() error {
 	if len(w.batch) == 0 {
 		return nil
 	}
-
-	// Create or append to parquet file
-	file, err := os.OpenFile(w.outPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err != nil {
-		return fmt.Errorf("failed to open parquet file: %w", err)
-	}
-	defer file.Close()
-
-	// For now, just write a simple text format for testing
-	// TODO: Replace with actual parquet writing
-	for _, pair := range w.batch {
-		_, err := fmt.Fprintf(file, "%s\t%s\n", pair.TargetDomain, pair.SourceDomain)
-		if err != nil {
-			return fmt.Errorf("failed to write record: %w", err)
-		}
-	}
-
+	_, err := w.writer.Write(w.batch)
 	w.batch = w.batch[:0] // Clear batch
-	return nil
+	return err
 }
 
 // mapPhase processes multiple WAT files in parallel
@@ -397,6 +392,11 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 			if err != nil {
 				return err
 			}
+			defer func() {
+				if err := mapper.Close(); err != nil {
+					slog.Error("Failed to close mapper", "worker", j, "error", err)
+				}
+			}()
 
 			for job := range jobs {
 				if err := ctx.Err(); err != nil {
