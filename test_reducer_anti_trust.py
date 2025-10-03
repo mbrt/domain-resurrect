@@ -8,7 +8,7 @@ import shutil
 import polars as pl
 import polars.testing as pl_testing
 
-from reducer import (
+from reducer_anti_trust import (
     shuffle,
     reduce,
     anti_trust,

@@ -295,14 +295,14 @@ def weighted_edges(edges: pl.LazyFrame) -> pl.LazyFrame:
     return edges
 
 
-def compute_contribs(
+def compute_anti_contribs(
     edges: pl.LazyFrame,
     nodes: pl.LazyFrame,
 ) -> pl.LazyFrame:
     """Perform one iteration of a biased PageRank algorithm.
 
     Args:
-        edges: LazyFrame with columns src_dom, tgt_dom, weight
+        edges: LazyFrame with columns src_dom, tgt_dom, count
         nodes: LazyFrame with columns node, score, bias
 
     Returns:
@@ -314,7 +314,7 @@ def compute_contribs(
         .join(nodes, left_on="src_dom", right_on="node")
         .with_columns(
             (
-                pl.col("weight") * pl.col("score")
+                pl.col("count") * pl.col("score")
             ).alias("contrib")
         )
         .group_by("tgt_dom")
@@ -324,7 +324,7 @@ def compute_contribs(
     return contribs
 
 
-def update_scores(
+def update_anti_scores(
     nodes: pl.LazyFrame,
     contribs: pl.LazyFrame,
     damping: float = 0.85,
@@ -332,7 +332,7 @@ def update_scores(
     """Update node scores based on contributions and bias.
 
     Args:
-        nodes: LazyFrame with columns node, bias
+        nodes: LazyFrame with columns node, bias, out_weight
         contribs: LazyFrame with columns tgt_dom, contrib
         damping: damping factor
 
@@ -349,8 +349,9 @@ def update_scores(
         .join(contribs, left_on="node", right_on="tgt_dom", how="left")
         .with_columns(
             (
-                damping * pl.col("contrib").fill_null(strategy="zero") +
-                (1 - damping) * pl.col("bias")
+                damping * pl.col("contrib").fill_null(strategy="zero")
+                / pl.col("out_weight")
+                + (1 - damping) * pl.col("bias")
             )
             .alias("score")
         )
@@ -427,17 +428,14 @@ def anti_trust_iter(out_dir: Path, shards: int, damping: float) -> None:
             dfio = PartitionedIO(out_dir, shards, shard=shard)
             edges = dfio.load("edges_anti_trust", shard=shard)
             nodes = dfio.load("nodes_anti_trust", shard=shard)
-            edges_w = weighted_edges(
-                edges.rename({"src_dom": "source", "tgt_dom": "target"})
-            )
-            contribs = compute_contribs(edges_w, nodes)
+            contribs = compute_anti_contribs(edges, nodes)
             dfio.save(contribs, "contribs", shard_by="target")
 
         for shard in progress.track(range(shards), description="updating scores"):
             dfio = PartitionedIO(out_dir, shards, shard=shard)
             contribs = dfio.load("contribs", shard=shard)
             nodes = dfio.load("nodes_anti_trust", shard=shard)
-            updated = update_scores(nodes, contribs, damping)
+            updated = update_anti_scores(nodes, contribs, damping)
             dfio.save(updated, "nodes_anti_trust_new")
 
         # Clean up contribs and rotate nodes
