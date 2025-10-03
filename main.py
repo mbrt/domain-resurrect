@@ -1,13 +1,36 @@
 #!/usr/bin/env python3
 
-import gzip
-import os
-import click
-import signal
-import multiprocessing as mp
+from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
+import hashlib
 from pathlib import Path
+from urllib.parse import urlparse
+import click
+import gzip
+import io
+import json
+import logging
+import multiprocessing as mp
+import os
 
+from rich.logging import RichHandler
 import fsspec
+import tldextract
+import idna
+
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(message)s",
+    datefmt="[%X]",
+    handlers=[RichHandler(show_time=True, show_path=False)]
+)
+log = logging.getLogger('rich')
+
+# embedded PSL, deterministic
+_tld = tldextract.TLDExtract(suffix_list_urls=[])
 
 
 def open_fs(path: str):
@@ -29,19 +52,180 @@ def read_wat_paths(paths_uri: str) -> list[str]:
         ]
 
 
+def iter_wat_records(wat_path: str) -> Iterator[bytes]:
+    with open_fs(wat_path) as f:
+        bio = io.BufferedReader(f)  # type: ignore
+        gz = gzip.GzipFile(fileobj=bio)
+        for line in gz:
+            if not line:
+                continue
+            yield line
+
+
+def etld1(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        # Fast path: parse host
+        host = urlparse(url).hostname
+        if not host:
+            return None
+        # IDNA normalize, lowercase
+        host = idna.encode(host.strip().lower()).decode("ascii")
+        ext = _tld(host)
+        if not ext.top_domain_under_public_suffix:
+            return None
+        return ext.top_domain_under_public_suffix  # eTLD+1
+    except Exception:
+        return None
+
+
+@dataclass
+class Counts:
+    pairs: int = 0
+    kept: int = 0
+    skipped: int = 0
+    emitted: int = 0
+
+
+class MapperWorker:
+    # Each worker writes its own set of shard files under tmp_dir/worker_<pid>/
+
+    def __init__(
+            self,
+            tmp_dir: Path,
+            shards: int,
+            flush_every: int = 20000
+    ):
+        self.root = tmp_dir / f"worker_{os.getpid()}"
+        self.shards = shards
+        self.flush_every = flush_every
+        # Open gzip writers lazily
+        self.writers: dict[int, gzip.GzipFile] = {}
+        self.buffers: dict[int, io.BufferedWriter] = {}
+        self.counts = Counts()
+
+    def run(self, wat_path: str) -> Counts:
+        os.makedirs(self.root, exist_ok=True)
+
+        try:
+            self._process_wat_records(wat_path)
+        finally:
+            self._close_writers()
+
+        return self.counts
+
+    def _process_wat_records(self, wat_path: str) -> None:
+        for i, raw in enumerate(iter_wat_records(wat_path)):
+            self.counts.pairs += 1
+
+            try:
+                self._process_wat_record(raw)
+                if self.counts.emitted and (self.counts.emitted % self.flush_every == 0):
+                    self._flush_writers()
+
+            except Exception as e:
+                log.error(f"Error processing record {i} in {wat_path}: {e}")
+                self.counts.skipped += 1
+
+    def _process_wat_record(self, raw: bytes) -> None:
+        rec = json.loads(raw)
+        src_url = (
+            rec.get("Envelope", {})
+            .get("WARC-Header-Metadata")
+            .get("WARC-Target-URI")
+        )
+        src_dom = etld1(src_url)
+        if not src_dom:
+            return
+
+        links = (
+            rec.get("Envelope", {})
+            .get("HTTP-Response-Metadata", {})
+            .get("HTML-Metadata", {})
+            .get("Links", [])
+        )
+        for link in links:
+            tgt_url = link.get("url")
+            tgt_dom = etld1(tgt_url)
+            if not tgt_dom:
+                continue
+            if tgt_dom == src_dom:
+                continue  # same domain, skip
+            self.counts.kept += 1
+            w = self._get_writer(tgt_dom)
+            # CSV line: target,from,1
+            line = f"{tgt_dom},{src_dom},1\n".encode("utf-8")
+            w.write(line)
+            self.counts.emitted += 1
+
+    def _get_writer(self, domain: str) -> gzip.GzipFile:
+        si = self._shard_idx(domain)
+        if si in self.writers:
+            return self.writers[si]
+        shard_path = self.root / f"shard_{si:04d}.csv.gz"
+        # append in case of crashes resuming is okay
+        bf = fsspec.open(shard_path, "ab").open()  # type: ignore
+        buf = io.BufferedWriter(bf, buffer_size=2 << 20)
+        gz = gzip.GzipFile(fileobj=buf, mode="ab")
+        self.buffers[si] = buf
+        self.writers[si] = gz
+        return gz
+
+    def _shard_idx(self, target: str) -> int:
+        h = hashlib.blake2b(target.encode("utf-8"), digest_size=8).digest()
+        return int.from_bytes(h, "little") % self.shards
+
+    def _flush_writers(self):
+        for gz in self.writers.values():
+            gz.flush()
+        for buf in self.buffers.values():
+            buf.flush()
+
+    def _close_writers(self):
+        for gz in self.writers.values():
+            try:
+                gz.close()
+            except Exception as e:
+                log.error(f"Error flushing {gz}: {e}")
+
+        for buf in self.buffers.values():
+            try:
+                buf.close()
+            except Exception as e:
+                log.error(f"Error flushing {buf}: {e}")
+
+
 def map(
         wat_paths: str,
         out: Path,
         tmp: Path,
         shards: int,
         workers: int,
-        limit: int | None
+        limit: int | None,
+        prefix: str,
 ) -> None:
     """Run the map phase."""
-    paths = read_wat_paths(wat_paths)
+    prefix = prefix.rstrip('/') + '/'
+    paths = [
+        prefix + p
+        for p in read_wat_paths(wat_paths)
+    ]
     if limit is not None and limit < len(paths):
         paths = paths[:limit]
-    print(paths)
+    log.info(f"[map] files={len(paths)} shards={shards} workers={workers}")
+
+    stats = []
+
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        worker = MapperWorker(tmp, shards)
+        futs = [ex.submit(worker.run, p) for p in paths]
+        for i, fut in enumerate(as_completed(futs), 1):
+            res = fut.result()
+            stats.append(res)
+            if i % 50 == 0 or i == len(futs):
+                log.info(
+                    f"[map] {i}/{len(futs)} {res.kept=}, {res.emitted=}, {res.skipped=}")
 
 
 def reduce(
@@ -63,6 +247,7 @@ def reduce(
 @click.option('--phase', default='all', type=click.Choice(['all', 'map', 'reduce']), help='Phase to run')
 @click.option('--workers', default=max(1, mp.cpu_count() // 2), type=int, help='Number of workers (default: half of CPU cores)')
 @click.option('--limit', default=None, type=int, help='Limit number of WAT files to process')
+@click.option('--prefix', default='s3://commoncrawl', type=str, help='Prefix for WAT files')
 def main(
     wat_paths: str,
     out: Path,
@@ -71,14 +256,12 @@ def main(
     phase: str,
     workers: int,
     limit: int | None,
+    prefix: str,
 ) -> None:
     """Domain resurrect CLI tool."""
 
-    # Graceful SIGINT to child workers
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-
     if phase in ('all', 'map'):
-        map(wat_paths, out, tmp, shards, workers, limit)
+        map(wat_paths, out, tmp, shards, workers, limit, prefix)
     if phase in ('all', 'reduce'):
         reduce(out, tmp, shards, workers, limit)
 
