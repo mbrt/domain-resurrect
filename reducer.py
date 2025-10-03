@@ -17,7 +17,6 @@ import polars as pl
 
 # Configure logging
 console = Console()
-os.makedirs("logs", exist_ok=True)
 logging.basicConfig(
     level=logging.INFO,
     format="%(message)s",
@@ -40,6 +39,19 @@ def make_progress() -> Progress:
         TimeElapsedColumn(),
         console=console,
     )
+
+
+def init_logs(file: Path) -> None:
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file_handler = logging.FileHandler(
+        file,
+        mode="a",
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(message)s"),
+    )
+    log.addHandler(file_handler)
 
 
 def aggregate(out: Path, tmp: Path) -> None:
@@ -141,8 +153,12 @@ def dangling(out: Path) -> None:
 @click.option('--out-dir', required=True, type=click.Path(), help='Output directory')
 @click.option('--in-dir', default='/tmp/domres/map', type=click.Path(), help='Input directory')
 @click.option('--phase', default='all', type=click.Choice(['all', 'aggregate', 'page_rank']), help='Phase to run')
-def main(out_dir: str, in_dir: str, phase: str) -> None:
+@click.option('--log-file', default=None, type=click.Path(), help='Log file')
+def main(out_dir: str, in_dir: str, phase: str, log_file: str | None) -> None:
     """Domain resurrect CLI tool."""
+    if log_file:
+        init_logs(Path(log_file))
+
     if phase in ('all', 'aggregate'):
         aggregate(Path(out_dir), Path(in_dir))
     if phase in ('all', 'page_rank'):

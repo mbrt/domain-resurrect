@@ -43,6 +43,7 @@ var (
 	limit      = flag.Int("limit", 0, "Limit number of WAT files (0 = no limit)")
 	prefix     = flag.String("prefix", "s3://amazonaws.com/commoncrawl/", "Prefix for WAT files")
 	cpuprofile = flag.String("cpuprofile", "", "CPU profile output file")
+	logFile    = flag.String("log-file", "", "Log file path")
 )
 
 var bufPool = sync.Pool{
@@ -542,6 +543,28 @@ func mapPhase(
 	return g.Wait()
 }
 
+// setupLogging configures slog to write to both stderr and the specified log file
+func setupLogging(logfilePath string) (*os.File, error) {
+	if logfilePath == "" {
+		// No log file specified, use default logging
+		return nil, nil
+	}
+
+	// Create a multi-writer that writes to both stderr and the log file
+	logFile, err := os.OpenFile(logfilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open log file %q: %w", logfilePath, err)
+	}
+	multiWriter := io.MultiWriter(os.Stderr, logFile)
+	handler := slog.NewTextHandler(multiWriter, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	})
+	slog.SetDefault(slog.New(handler))
+	slog.Info("Logging initialized", "logfile", logfilePath)
+
+	return logFile, nil
+}
+
 // run executes the main application logic
 func run() error {
 	// Validate required flags
@@ -594,12 +617,27 @@ func run() error {
 func main() {
 	flag.Parse()
 
+	// Setup logging (must be done before any slog calls)
+	logFile, err := setupLogging(*logFile)
+	if err != nil {
+		slog.Error("Failed to set up logging", "error", err)
+		os.Exit(1)
+	}
+	if logFile != nil {
+		defer func() {
+			_ = logFile.Close()
+		}()
+	}
+
 	if err := run(); err != nil {
 		if errors.Is(err, context.Canceled) {
 			slog.Info("Application shut down gracefully")
 			slog.Error("Interrupted")
 		} else {
 			slog.Error("Failed", "error", err)
+		}
+		if logFile != nil {
+			_ = logFile.Close()
 		}
 		os.Exit(1)
 	}
