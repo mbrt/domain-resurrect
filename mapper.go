@@ -77,6 +77,13 @@ func (m Counts) String() string {
 		m.Pages, m.Skipped, m.Emitted, FormatDuration(m.Duration))
 }
 
+// AdjustForParallelism adjusts the duration in Counts based on the number of
+// workers.
+func AdjustForParallelism(c Counts, workers int) Counts {
+	c.Duration /= time.Duration(workers)
+	return c
+}
+
 // FormatDuration returns a human-readable string with hours, minutes, seconds,
 // or milliseconds.
 //
@@ -416,7 +423,14 @@ type mapResult struct {
 }
 
 // mapPhase processes multiple WAT files in parallel
-func mapPhase(ctx context.Context, watPaths []string, tmpDir string, workers int, prefix string, limit int) error {
+func mapPhase(
+	ctx context.Context,
+	watPaths []string,
+	tmpDir string,
+	workers int,
+	prefix string,
+	limit int,
+) error {
 	// Apply limit if specified
 	if limit > 0 && limit < len(watPaths) {
 		watPaths = watPaths[:limit]
@@ -503,8 +517,9 @@ func mapPhase(ctx context.Context, watPaths []string, tmpDir string, workers int
 				slog.Error("Error processing file", "fileNum", res.id, "error", res.err)
 				continue
 			}
-			allStats = allStats.Add(res.counts)
-			eta.Add(1, res.counts.Duration)
+			counts := AdjustForParallelism(res.counts, workers)
+			allStats = allStats.Add(counts)
+			eta.Add(1, counts.Duration)
 
 			// Log progress every 20 seconds, or at the end.
 			if time.Since(lastUpdate) > 20*time.Second || i == len(watPaths) {
