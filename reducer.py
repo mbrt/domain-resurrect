@@ -307,6 +307,24 @@ def page_rank(out_dir: Path, shards: int, iterations: int) -> None:
     log.info(f"[page_rank] done")
 
 
+def sort_ranks(out_dir: Path, shards: int) -> None:
+    log.info(f"[sort_ranks] start, {shards=}")
+
+    all_nodes = pl.scan_parquet(out_dir / "shard=*/nodes.parquet")
+    ranked = all_nodes.sort("rank", descending=True)
+    ranked.sink_parquet(
+        pl.PartitionMaxSize(
+            base_path=out_dir / "ranks",
+            max_size=10_000_000,
+        ),
+        compression="snappy",
+        engine="streaming",
+        mkdir=True,
+    )
+
+    log.info(f"[sort_ranks] done")
+
+
 @click.command()
 @click.option('--in-dir', required=True, type=click.Path(), help='Input directory')
 @click.option('--out-dir', required=True, type=click.Path(), help='Output directory')
@@ -333,6 +351,7 @@ def main(
             reduce(Path(out_dir), shards)
         if phase in ('all', 'page_rank'):
             page_rank(Path(out_dir), shards, iters)
+            sort_ranks(Path(out_dir), shards)
     except Exception as e:
         log.error(f"error: {e}")
         sys.exit(1)
