@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/VividCortex/ewma"
 	"github.com/bytedance/sonic"
 	"github.com/parquet-go/parquet-go"
 	"github.com/parquet-go/parquet-go/compress/snappy"
@@ -55,22 +56,86 @@ var statsTracker = NewReadStatsTracker()
 
 // Counts tracks processing statistics
 type Counts struct {
-	Pages   int
-	Skipped int
-	Emitted int
+	Pages    int
+	Skipped  int
+	Emitted  int
+	Duration time.Duration
 }
 
 // Add combines two MapCounts
 func (m Counts) Add(other Counts) Counts {
 	return Counts{
-		Pages:   m.Pages + other.Pages,
-		Skipped: m.Skipped + other.Skipped,
-		Emitted: m.Emitted + other.Emitted,
+		Pages:    m.Pages + other.Pages,
+		Skipped:  m.Skipped + other.Skipped,
+		Emitted:  m.Emitted + other.Emitted,
+		Duration: m.Duration + other.Duration,
 	}
 }
 
 func (m Counts) String() string {
-	return fmt.Sprintf("pages=%d skipped=%d emitted=%d", m.Pages, m.Skipped, m.Emitted)
+	return fmt.Sprintf("pages=%d skipped=%d emitted=%d duration=%s",
+		m.Pages, m.Skipped, m.Emitted, FormatDuration(m.Duration))
+}
+
+// FormatDuration returns a human-readable string with hours, minutes, seconds,
+// or milliseconds.
+//
+// Examples: "3h 25m", "20m 11s", "20s", "150ms"
+func FormatDuration(d time.Duration) string {
+	totalSeconds := int64(d.Seconds())
+	hours := totalSeconds / 3600
+	minutes := (totalSeconds % 3600) / 60
+	seconds := totalSeconds % 60
+	milliseconds := d.Milliseconds()
+
+	switch {
+	case hours > 0:
+		if minutes > 0 {
+			return fmt.Sprintf("%dh %dm", hours, minutes)
+		}
+		return fmt.Sprintf("%dh", hours)
+	case minutes > 0:
+		if seconds > 0 {
+			return fmt.Sprintf("%dm %ds", minutes, seconds)
+		}
+		return fmt.Sprintf("%dm", minutes)
+	case seconds > 0:
+		return fmt.Sprintf("%ds", seconds)
+	default:
+		return fmt.Sprintf("%dms", milliseconds)
+	}
+}
+
+func NewETAEstimator(total int) *ETAEstimator {
+	return &ETAEstimator{
+		total: total,
+		avg:   ewma.NewMovingAverage(),
+	}
+}
+
+// ETAEstimator estimates the remaining time for a task based on the current
+// progress.
+type ETAEstimator struct {
+	total   int
+	current int
+	avg     ewma.MovingAverage
+}
+
+// Add updates the estimator with the number of items processed and the duration
+// taken.
+func (e *ETAEstimator) Add(n int, dur time.Duration) {
+	e.current += n
+	e.avg.Add(float64(n) / dur.Seconds())
+}
+
+// ETA returns the estimated time remaining for the task.
+func (e *ETAEstimator) ETA() time.Duration {
+	if e.current == 0 {
+		return 0
+	}
+	remaining := e.total - e.current
+	eta := time.Duration(float64(remaining) / e.avg.Value() * float64(time.Second))
+	return eta
 }
 
 // WATRecord represents the structure of a WAT record
@@ -224,7 +289,6 @@ type MapperWorker struct {
 	pr         PathReader
 	flushEvery int
 	batch      []DomainPair
-	counts     Counts
 	writer     *parquet.GenericWriter[DomainPair]
 }
 
@@ -240,7 +304,6 @@ func NewMapperWorker(pr PathReader, outPath string, flushEvery int) (*MapperWork
 		pr:         pr,
 		flushEvery: flushEvery,
 		batch:      make([]DomainPair, 0),
-		counts:     Counts{},
 		writer:     pw,
 	}, nil
 }
@@ -251,9 +314,12 @@ func (w *MapperWorker) Close() error {
 
 // Ingest processes a WAT file and returns processing statistics
 func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, error) {
+	stats := Counts{}
+	start := time.Now()
+
 	reader, err := w.openWAT(ctx, watPath)
 	if err != nil {
-		return w.counts, fmt.Errorf("failed to open WAT file: %w", err)
+		return stats, fmt.Errorf("failed to open WAT file: %w", err)
 	}
 	defer reader.Close()
 
@@ -265,18 +331,18 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 
 	for scanner.Scan() {
 		if ctx.Err() != nil {
-			return w.counts, ctx.Err()
+			return stats, ctx.Err()
 		}
 
 		line := scanner.Bytes()
 		if len(line) == 0 || line[0] != '{' {
 			continue
 		}
-		w.counts.Pages++
+		stats.Pages++
 
 		parsed, err := processWATRecord(line)
 		if err != nil {
-			w.counts.Skipped++
+			stats.Skipped++
 			continue
 		}
 		for tgtDom, count := range parsed.TargetDomains {
@@ -285,22 +351,25 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 				SourceDomain: parsed.SourceDomain,
 				Count:        count,
 			})
-			w.counts.Emitted += count
+			stats.Emitted += count
 		}
 
 		if len(w.batch) >= w.flushEvery {
 			if err := w.writeBatch(false); err != nil {
-				return w.counts, fmt.Errorf("failed to flush batch: %w", err)
+				return stats, fmt.Errorf("failed to flush batch: %w", err)
 			}
 		}
 	}
 
 	// Flush remaining records
 	if err := w.writeBatch(true); err != nil {
-		return w.counts, fmt.Errorf("failed to flush final batch: %w", err)
+		return stats, fmt.Errorf("failed to flush final batch: %w", err)
 	}
 
-	return w.counts, scanner.Err()
+	// Update processing duration
+	stats.Duration = time.Since(start)
+
+	return stats, scanner.Err()
 }
 
 func (w *MapperWorker) openWAT(ctx context.Context, watPath string) (io.ReadCloser, error) {
@@ -419,6 +488,8 @@ func mapPhase(ctx context.Context, watPaths []string, tmpDir string, workers int
 	g.Go(func() error {
 		// Collect results
 		allStats := Counts{}
+		eta := NewETAEstimator(len(watPaths))
+
 		var lastUpdate time.Time
 
 		for i := 1; i <= len(watPaths); i++ {
@@ -433,15 +504,17 @@ func mapPhase(ctx context.Context, watPaths []string, tmpDir string, workers int
 				continue
 			}
 			allStats = allStats.Add(res.counts)
+			eta.Add(1, res.counts.Duration)
 
-			// Log progress every 10 files or at the end
-			if time.Since(lastUpdate) > 30*time.Second || i == len(watPaths) {
+			// Log progress every 20 seconds, or at the end.
+			if time.Since(lastUpdate) > 20*time.Second || i == len(watPaths) {
 				slog.Info("Map progress",
 					"completed", i,
 					"total", len(watPaths),
 					"stats", allStats.String(),
 					"bytes_read", statsTracker.ReadBytes(),
-					"mbit_per_s", float64(statsTracker.AvgSpeedBytesPS())*8/(1024*1024),
+					"read_speed", FmtSpeed(statsTracker.AvgSpeedBytesPS()),
+					"eta", FormatDuration(eta.ETA()),
 				)
 				lastUpdate = time.Now()
 			}
