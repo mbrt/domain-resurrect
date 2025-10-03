@@ -20,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bytedance/sonic"
 	"github.com/parquet-go/parquet-go"
@@ -182,7 +183,7 @@ func etld1(rawURL string) string {
 	}
 	// Get the effective TLD plus one
 	etldPlusOne, err := effectiveTLDPlusOne(hostname)
-	if err != nil {
+	if err != nil || !utf8.ValidString(etldPlusOne) {
 		return ""
 	}
 	return etldPlusOne
@@ -513,6 +514,7 @@ func mapPhase(
 				continue
 			}
 
+			// Update stats
 			counts := res.counts
 			absStats = absStats.Add(counts)
 			wallDuration := adjustForParallel(counts.Duration, workers)
@@ -520,8 +522,7 @@ func mapPhase(
 			downSpeed.EwmaUpdate(counts.Uncompressed, wallDuration)
 
 			// Log progress every 20 seconds, or at the end.
-			elapsed := time.Since(lastUpdate)
-			if elapsed > 20*time.Second || i == len(watPaths) {
+			if time.Since(lastUpdate) > 20*time.Second || i == len(watPaths) {
 				compressRatio := 100 * (1 - (float64(absStats.Downloaded) / float64(absStats.Uncompressed)))
 				slog.Info("Map progress",
 					"completed", i,
