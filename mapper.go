@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"compress/gzip"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -16,6 +15,7 @@ import (
 	"runtime/pprof"
 	"strings"
 
+	"github.com/bytedance/sonic"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -179,7 +179,7 @@ func openWAT(watPath string) (io.ReadCloser, error) {
 
 func processWATRecord(raw []byte) ([]DomainPair, error) {
 	var record WATRecord
-	if err := json.Unmarshal(raw, &record); err != nil {
+	if err := sonic.Unmarshal(raw, &record); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal JSON: %w", err)
 	}
 
