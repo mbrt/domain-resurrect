@@ -73,7 +73,12 @@ async def resolve(domain: str, sem: asyncio.Semaphore) -> tuple[str, bool]:
             return domain, True
 
 
-async def run(ranks_file: str, limit: int):
+async def run(
+        ranks_file: str,
+        output_file: str,
+        limit: int,
+        concurrency: int,
+) -> None:
     log.info(f"Loading ranks from {ranks_file} ({limit=})")
     df = pl.scan_parquet(ranks_file)
     domains = (
@@ -86,8 +91,9 @@ async def run(ranks_file: str, limit: int):
         row["domain"]: row["rank"]
         for row in domains.collect().to_dicts()
     }
+    available = []
 
-    sem = asyncio.Semaphore(128)
+    sem = asyncio.Semaphore(concurrency)
     tasks = [resolve(d, sem) for d in ranked_domains.keys()]
     with make_progress() as progress:
         for coro in progress.track(
@@ -98,16 +104,25 @@ async def run(ranks_file: str, limit: int):
             domain, ok = await coro
             if not ok and not domain.endswith('.cn'):
                 log.info(f"[AVAILABLE] {domain} (rank: {ranked_domains[domain]})")
+                available.append((domain, ranked_domains[domain]))
+
+    if not output_file:
+        return
+    odf = pl.DataFrame(available, schema=["domain", "rank"], orient="row")
+    odf = odf.sort("rank")
+    odf.write_csv(output_file, include_header=True)
 
 
 @click.command()
 @click.option('--ranks-file', required=True, type=click.Path(), help='Input ranks file')
+@click.option('--output-file', type=click.Path(), help='Output file for available domains')
 @click.option('--limit', type=int, default=10_000, help='Number of domains to check')
+@click.option('--concurrency', type=int, default=128, help='Number of concurrent requests')
 @click.option('--log-file', default=None, type=click.Path(), help='Log file')
-def main(ranks_file: str, limit: int, log_file: str):
+def main(ranks_file: str, output_file: str, limit: int, concurrency: int, log_file: str):
     if log_file:
         init_logs(Path(log_file))
-    asyncio.run(run(ranks_file, limit))
+    asyncio.run(run(ranks_file, output_file, limit, concurrency))
 
 
 if __name__ == "__main__":
