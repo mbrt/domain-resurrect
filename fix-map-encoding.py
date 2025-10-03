@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 import logging
+import multiprocessing as mp
 import sys
+from typing import Iterator
 
 from rich.console import Console
 from rich.logging import RichHandler
@@ -13,7 +16,10 @@ from rich.progress import (
 )
 import click
 import polars as pl
+import pyarrow as pa
+import pyarrow.parquet as pq
 
+BATCH_SIZE = 2**17
 
 # Configure logging
 console = Console()
@@ -54,32 +60,74 @@ def make_progress() -> Progress:
     )
 
 
+def stream_parquet_safe(path: Path, colname: str) -> Iterator[pa.Table]:
+    # open parquet in row-group iterator
+    parquet_file = pq.ParquetFile(path)
+
+    for batch in parquet_file.iter_batches(batch_size=BATCH_SIZE):
+        # repair one column
+        raw = batch[colname].cast(pa.binary()).to_pylist()
+        fixed = [
+            None if v is None else bytes(v).decode("utf-8", errors="replace")
+            for v in raw
+        ]
+        batch = (
+            batch.set_column(
+                batch.schema.get_field_index(colname),
+                colname,
+                pl.Series(fixed).to_arrow()
+            )
+            .cast(pa.schema([
+                ("src_dom", pa.string()),
+                ("tgt_dom", pa.string()),
+                ("count", pa.int32()),
+            ]))
+        )
+        yield pa.Table.from_batches([batch])
+
+
 def fix_file(in_file: Path, out_file: Path) -> None:
     log.info(f"[fix_file] in_file={in_file} out_file={out_file}")
-    df = pl.read_parquet(in_file, use_pyarrow=True)
-    log.info(f"[fix_file] read {in_file} rows={df.height} cols={df.width}")
 
-    df = df.cast({
-        "src_dom": pl.Binary,
-        "tgt_dom": pl.Binary,
-    })
-    df = df.with_columns(
-        pl.col("src_dom").cast(pl.Utf8, strict=False),
-        pl.col("tgt_dom").cast(pl.Utf8, strict=False)
-    )
-    df.write_parquet(out_file, compression="snappy")
-    log.info(f"[fix_file] wrote {out_file} rows={df.height} cols={df.width}")
+    schema = pa.schema([
+        ("src_dom", pa.string()),
+        ("tgt_dom", pa.string()),
+        ("count", pa.int32()),
+    ])
+    writer = pq.ParquetWriter(out_file, schema)
+    for df_chunk in stream_parquet_safe(in_file, "tgt_dom"):
+        writer.write_table(df_chunk)
+    writer.close()
+
+    log.info(f"[fix_file] wrote {out_file}")
 
 
 def fix_map_encoding(in_dir: Path, out_dir: Path) -> None:
     log.info(f"[fix_map_encoding] in_dir={in_dir} out_dir={out_dir}")
 
     in_files = list(in_dir.glob("part_*.parquet"))
+    out_files = [
+        out_dir / p.name
+        for p in in_files
+    ]
+    workers = mp.cpu_count()
 
-    with make_progress() as progress:
-        for in_file in progress.track(in_files, description="Processing files"):
-            out_file = out_dir / in_file.name
-            fix_file(in_file, out_file)
+    with (
+        ProcessPoolExecutor(max_workers=workers) as ex,
+        make_progress() as progress,
+    ):
+        futs = [
+            ex.submit(fix_file, p, tmp)
+            for p, tmp in zip(in_files, out_files)
+        ]
+        for i, fut in progress.track(
+            enumerate(as_completed(futs), 1),
+            total=len(futs), description="[map] Processing WAT files",
+        ):
+            _ = fut.result()
+            log.info(f"[fix] {i}/{len(futs)}")
+
+    log.info(f"[fix_map_encoding] done")
 
 
 @click.command()
