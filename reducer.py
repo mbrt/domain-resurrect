@@ -220,14 +220,14 @@ def page_rank_iter(out_dir: Path, shards: int, num_nodes: int, iter_num: int) ->
             edges = pl.scan_parquet(shard_dir / "edges.parquet").set_sorted("src_dom")
             nodes = pl.scan_parquet(shard_dir / "nodes.parquet").set_sorted("node")
             if iter_num == 0:
-                # Initialize ranks to uniform
-                nodes = nodes.with_columns(rank=pl.lit(1.0 / num_nodes))
+                # Initialize scores to uniform
+                nodes = nodes.with_columns(score=pl.lit(1.0 / num_nodes))
 
             contribs = (
                 edges
                 .join(nodes, left_on="src_dom", right_on="node")
                 .with_columns(
-                    (pl.col("rank") * pl.col("count") / pl.col("out_weight")).alias("contrib"),
+                    (pl.col("score") * pl.col("count") / pl.col("out_weight")).alias("contrib"),
                 )
                 .group_by("tgt_dom")
                 .agg(pl.col("contrib").sum().alias("contrib"))
@@ -247,11 +247,11 @@ def page_rank_iter(out_dir: Path, shards: int, num_nodes: int, iter_num: int) ->
             )
     log.info(f"[page_rank] computed contribs")
 
-    # Reduce contributions and compute new ranks
+    # Reduce contributions and compute new scores
     with make_progress() as progress:
         for shard in progress.track(
             range(shards),
-            description="computing new ranks",
+            description="computing new scores",
         ):
             shard_dir = out_dir / f"shard={shard:04d}"
             if not shard_dir.exists() or not any(shard_dir.glob("contribs-*.parquet")):
@@ -265,19 +265,19 @@ def page_rank_iter(out_dir: Path, shards: int, num_nodes: int, iter_num: int) ->
                 .agg(pl.col("contrib").sum().alias("contrib"))
             )
 
-            new_ranks = (
+            new_scores = (
                 nodes.join(contribs, left_on="node", right_on="tgt_dom", how="left")
                 .with_columns(
                     (
                         ((1 - damping) / num_nodes) +
                         damping * pl.col("contrib").fill_null(0.0)
-                    ).alias("rank")
+                    ).alias("score")
                 )
-                .select(["node", "out_weight", "rank"])
+                .select(["node", "out_weight", "score"])
                 .sort("node")
             )
             tmp_file = shard_dir / "nodes.parquet.tmp"
-            new_ranks.sink_parquet(tmp_file, compression="snappy", engine="streaming")
+            new_scores.sink_parquet(tmp_file, compression="snappy", engine="streaming")
             os.replace(tmp_file, shard_dir / "nodes.parquet")  # atomic replace
 
             # Clean up tmp files
@@ -312,8 +312,8 @@ def sort_ranks(out_dir: Path, shards: int) -> None:
 
     all_nodes = pl.scan_parquet(out_dir / "shard=*/nodes.parquet")
     ranked = (
-        all_nodes.sort("rank", descending=True)
-        .rename({"rank": "score", "node": "domain"})
+        all_nodes.sort("score", descending=True)
+        .rename({"node": "domain"})
         .with_columns(
             pl.arange(1, pl.len() + 1).alias("rank")
         )

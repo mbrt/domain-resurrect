@@ -84,15 +84,15 @@ def page_rank(out: Path, n_iter: int) -> None:
         .agg(pl.col("count").sum().alias("out_weight"))
     )
 
-    # Initialize ranks to uniform
-    ranks = (
+    # Initialize scores to uniform
+    scores = (
         nodes
         .join(outdeg, left_on="node", right_on="src_dom", how="left")
         .fill_null(0)
-        .with_columns(pl.lit(1.0 / N).alias("rank"))
-        .select(["node", "out_weight", "rank"])
+        .with_columns(pl.lit(1.0 / N).alias("score"))
+        .select(["node", "out_weight", "score"])
     )
-    ranks.sink_parquet(rank_file)
+    scores.sink_parquet(rank_file)
 
     with make_progress() as progress:
         for i in progress.track(
@@ -100,41 +100,42 @@ def page_rank(out: Path, n_iter: int) -> None:
         ):
             log.info(f"[page_rank] iter={i+1}/{n_iter}")
 
-            # Read last ranks
-            ranks = pl.scan_parquet(rank_file)
+            # Read last scores
+            scores = pl.scan_parquet(rank_file)
             # Contributions
             contribs = (
-                edges.join(ranks, left_on="src_dom", right_on="node")
+                edges
+                .join(scores, left_on="src_dom", right_on="node")
                 .with_columns(
                     (
-                        pl.col("rank") * pl.col("count") /
+                        pl.col("score") * pl.col("count") /
                         pl.col("out_weight")
                     ).alias("contrib")
                 )
                 .group_by("tgt_dom")
-                .agg(pl.sum("contrib").alias("rank"))
+                .agg(pl.sum("contrib").alias("score"))
                 .rename({"tgt_dom": "node"})
-                .select(["node", "rank"])
+                .select(["node", "score"])
             )
-            # New ranks
-            new_ranks = (
-                ranks
+            # New scores
+            new_scores = (
+                scores
                 .join(contribs, on="node", how="left")
                 .with_columns(
-                    (damping * pl.col("rank") + (1 - damping) / N).alias("rank")
+                    (damping * pl.col("score") + (1 - damping) / N).alias("score")
                 )
                 .fill_null(1 - damping / N)
                 .cast({"out_weight": pl.Int64})
-                .select(["node", "out_weight", "rank"])
+                .select(["node", "out_weight", "score"])
             )
 
             if i == 0:
                 log.info("[page_rank] plan:\n" +
-                         new_ranks.explain(engine="streaming"))
+                         new_scores.explain(engine="streaming"))
 
             # Overwrite parquet
             tmp_file = rank_file.with_suffix(".tmp")
-            new_ranks.sink_parquet(tmp_file, compression="snappy", engine="streaming")
+            new_scores.sink_parquet(tmp_file, compression="snappy", engine="streaming")
             os.replace(tmp_file, rank_file)  # atomic replace
 
     log.info(f"[page_rank] sorting")
@@ -143,8 +144,8 @@ def page_rank(out: Path, n_iter: int) -> None:
         all_nodes
         .join(outdeg, left_on="node", right_on="src_dom", how="left")
         .fill_null(0)
-        .sort("rank", descending=True)
-        .rename({"rank": "score", "node": "domain"})
+        .sort("score", descending=True)
+        .rename({"node": "domain"})
         .with_columns(
             pl.arange(1, pl.len() + 1).alias("rank")
         )
