@@ -312,7 +312,8 @@ def sort_ranks(out_dir: Path, shards: int) -> None:
 
     all_nodes = pl.scan_parquet(out_dir / "shard=*/nodes.parquet")
     ranked = (
-        all_nodes.sort("score", descending=True)
+        all_nodes
+        .sort("score", descending=True)
         .rename({"node": "domain"})
         .with_columns(
             pl.arange(1, pl.len() + 1).alias("rank")

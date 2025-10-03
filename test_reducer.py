@@ -67,11 +67,13 @@ class TestPageRank:
 
         golden = (
             pl.scan_parquet("testdata/reduce/ranks.parquet")
-            .sort(["rank", "domain"], descending=False)
+            .select(["domain", "out_weight", "score"])
+            .sort(["score", "domain"], descending=[True, False])
         ).collect()
         ranks = (
             pl.scan_parquet(temp_dir / "ranks/*.parquet")
-            .sort(["rank", "domain"], descending=False)
+            .select(["domain", "out_weight", "score"])
+            .sort(["score", "domain"], descending=[True, False])
         ).collect()
 
         print(f"output in {temp_dir}/ranks/00000000.parquet")

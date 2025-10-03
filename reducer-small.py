@@ -113,18 +113,17 @@ def page_rank(out: Path, n_iter: int) -> None:
                     ).alias("contrib")
                 )
                 .group_by("tgt_dom")
-                .agg(pl.sum("contrib").alias("score"))
+                .agg(pl.sum("contrib").alias("contrib"))
                 .rename({"tgt_dom": "node"})
-                .select(["node", "score"])
+                .select(["node", "contrib"])
             )
             # New scores
             new_scores = (
                 scores
                 .join(contribs, on="node", how="left")
                 .with_columns(
-                    (damping * pl.col("score") + (1 - damping) / N).alias("score")
+                    (damping * pl.col("contrib").fill_null(0.0) + (1 - damping) / N).alias("score")
                 )
-                .fill_null(1 - damping / N)
                 .cast({"out_weight": pl.Int64})
                 .select(["node", "out_weight", "score"])
             )
@@ -144,7 +143,7 @@ def page_rank(out: Path, n_iter: int) -> None:
         all_nodes
         .join(outdeg, left_on="node", right_on="src_dom", how="left")
         .fill_null(0)
-        .sort("score", descending=True)
+        .sort(["score", "node"], descending=[True, False])
         .rename({"node": "domain"})
         .with_columns(
             pl.arange(1, pl.len() + 1).alias("rank")
