@@ -56,6 +56,7 @@ def init_logs(file: Path) -> None:
 
 
 class PartitionedIO:
+    """Helper class to read/write partitioned datasets."""
 
     def __init__(self, base_path: Path, num_shards: int, shard: int = 0):
         self.base_path = base_path
@@ -233,6 +234,131 @@ def reduce(out_dir: Path, shards: int) -> None:
     log.info(f"[reduce] done")
 
 
+def weighted_edges(edges: pl.LazyFrame) -> pl.LazyFrame:
+    """Convert edge counts to weights."""
+    out_degree = (
+        edges.group_by("source")
+        .agg(pl.sum("count").alias("out_degree"))
+        .select(["source", "out_degree"])
+    )
+    edges = (
+        edges
+        .join(out_degree, left_on="source", right_on="source")
+        .with_columns(
+            (pl.col("count") / pl.col("out_degree"))
+            .cast(pl.Float32)
+            .alias("weight")
+        )
+        .select(["source", "target", "weight"])
+    )
+    return edges
+
+
+def compute_contribs(
+    edges: pl.LazyFrame,
+    nodes: pl.LazyFrame,
+) -> pl.LazyFrame:
+    """Perform one iteration of a biased PageRank algorithm.
+
+    Args:
+        edges: LazyFrame with columns source, target, weight
+        nodes: LazyFrame with columns node, score, bias
+
+    Returns:
+        LazyFrame with columns target, contrib
+    """
+    # Compute the out-degree (sum of weights) for each source node
+    contribs = (
+        edges
+        .join(nodes, left_on="source", right_on="node")
+        .with_columns(
+            (
+                pl.col("weight") * pl.col("score")
+            ).alias("contrib")
+        )
+        .group_by("target")
+        .agg(pl.sum("contrib").alias("contrib"))
+        .select(["target", "contrib"])
+    )
+    return contribs
+
+
+def update_scores(
+    nodes: pl.LazyFrame,
+    contribs: pl.LazyFrame,
+    damping: float = 0.85,
+) -> pl.LazyFrame:
+    """Update node scores based on contributions and bias.
+
+    Args:
+        nodes: LazyFrame with columns node, bias
+        contribs: LazyFrame with columns target, contrib
+        damping: damping factor
+
+    Returns:
+        LazyFrame with columns node, score, bias
+    """
+    updated = (
+        nodes
+        .join(contribs, left_on="node", right_on="target", how="left")
+        .with_columns(
+            (
+                damping * pl.col("contrib").fill_null(strategy="zero") +
+                (1 - damping) * pl.col("bias")
+            )
+            .cast(pl.Float32)
+            .alias("score")
+        )
+        .drop("contrib")
+    )
+    return updated
+
+
+def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: str) -> None:
+    log.info(f"[anti_trust] prepare, {shards=}, {untrusted_file=}")
+
+    untrusted = pl.scan_parquet(untrusted_file)
+    dfio = PartitionedIO(out_dir, shards)
+    nodes = dfio.load("nodes")
+
+    # Start by setting initial scores and bias
+    untrusted = (
+        untrusted
+        .with_columns(pl.lit(1.0).alias("untrusted"))
+    )
+    not_norm = (
+        nodes
+        .join(untrusted, left_on="node", right_on="domain", how="left")
+    )
+    # Normalize untrusted counts to get bias and initial score
+    N = (
+        not_norm.select(["untrusted"]).sum()
+        .collect().item()
+    )
+    scored = (
+        not_norm
+        .with_columns(
+            (pl.col("untrusted") / N).alias("score"),
+            (pl.col("untrusted") / N).alias("bias"),
+        )
+        .select(["node", "score", "bias"])
+    )
+    dfio.save(scored, "nodes_anti_trust", shard_by="node")
+
+    # We also need to reverse the edges and shuffle them by source
+    edges = dfio.load("edges")
+    reversed_edges = (
+        edges
+        .rename({"src_dom": "target", "tgt_dom": "source"})
+    )
+    dfio.save(reversed_edges, "edges_anti_trust", shard_by="source")
+    log.info(f"[anti_trust] prepare done")
+
+
+def anti_trust(out_dir: Path, shards: int, untrusted_file: str) -> None:
+    prepare_anti_trust(out_dir, shards, untrusted_file)
+
+
 def page_rank(out_dir: Path, shards: int, n_iter: int) -> None:
     pass
 
@@ -245,7 +371,9 @@ def sort_ranks(out_dir: Path, shards: int) -> None:
 @click.option('--in-dir', required=True, type=click.Path(), help='Input directory')
 @click.option('--out-dir', required=True, type=click.Path(), help='Output directory')
 @click.option('--shards', default=128, type=int, help='Number of shards')
-@click.option('--phase', default='all', type=click.Choice(['all', 'shuffle', 'reduce', 'page_rank']), help='Phase to run')
+@click.option('--phase', default='all',
+              type=click.Choice(['all', 'shuffle', 'reduce', 'anti_trust', 'page_rank']),
+              help='Phase to run')
 @click.option('--untrusted', type=click.Path(), help='Untrusted domains file')
 @click.option('--iters', default=15, type=int, help='Number of PageRank iterations')
 @click.option('--log-file', default=None, type=click.Path(), help='Log file')
@@ -267,9 +395,14 @@ def main(
             shuffle(Path(out_dir), Path(in_dir), shards)
         if phase in ('all', 'reduce'):
             reduce(Path(out_dir), shards)
+        if phase in ('all', 'anti_trust'):
+            if untrusted is None:
+                raise ValueError("untrusted file is required for anti_trust phase")
+            anti_trust(Path(out_dir), shards, untrusted)
         if phase in ('all', 'page_rank'):
             page_rank(Path(out_dir), shards, iters)
             sort_ranks(Path(out_dir), shards)
+
     except Exception as e:
         log.error(f"error: {e}")
         sys.exit(1)
