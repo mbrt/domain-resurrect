@@ -130,11 +130,6 @@ Resources:
       Tags:
         - Key: Name
           Value: !Sub ${Purpose}-vm
-      BlockDeviceMappings:
-        - DeviceName: /dev/xvdb
-          Ebs:
-            VolumeSize: 4096  # 4TiB
-            VolumeType: gp3
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
