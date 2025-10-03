@@ -311,7 +311,13 @@ def sort_ranks(out_dir: Path, shards: int) -> None:
     log.info(f"[sort_ranks] start, {shards=}")
 
     all_nodes = pl.scan_parquet(out_dir / "shard=*/nodes.parquet")
-    ranked = all_nodes.sort("rank", descending=True)
+    ranked = (
+        all_nodes.sort("rank", descending=True)
+        .rename({"rank": "score", "node": "domain"})
+        .with_columns(
+            pl.arange(1, pl.len() + 1).alias("rank")
+        )
+    )
     ranked.sink_parquet(
         pl.PartitionMaxSize(
             base_path=out_dir / "ranks",
