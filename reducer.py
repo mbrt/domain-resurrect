@@ -54,31 +54,37 @@ def init_logs(file: Path) -> None:
     log.addHandler(file_handler)
 
 
+def dedup(out_path: Path, in_paths: list[Path]) -> None:
+    log.info(f"[dedup] start: out={out_path} in={in_paths}")
+    map_df = pl.scan_parquet(in_paths)
+    edges = (
+        map_df.group_by("src_dom", "tgt_dom")
+        .agg(pl.col("count").sum().alias("count"))
+    )
+    edges.sink_parquet(
+        out_path,
+        compression="snappy",
+        engine="streaming",
+    )
+
+
 def aggregate(out_dir: Path, tmp: Path) -> None:
     infiles = list(tmp.glob("part_*.parquet"))
-    log.info(f"[aggregate] files={len(infiles)}")
-
+    log.info(f"[dedup] files={len(infiles)}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    tmp_out = out_dir / "edges.tmp.parquet"
-    out = out_dir / "edges.parquet"
-    df1, rest = infiles[0], infiles[1:]
 
     with make_progress() as progress:
-        for df2 in progress.track(rest, description="[aggregate] Merging"):
-            map_df = pl.scan_parquet([df1, df2])
-            edges = (
-                map_df.group_by("src_dom", "tgt_dom")
-                .agg(pl.col("count").sum().alias("count"))
-            )
-            edges.sink_parquet(
-                tmp_out,
-                compression="snappy",
-                engine="streaming",
-            )
-            os.rename(tmp_out, out)  # atomic replace
-            df1 = out  # next iteration
+        for in_file in progress.track(
+            infiles,
+            description="[dedup] Deduplicating",
+        ):
+            out_file = out_dir / in_file.with_suffix(".dedup.parquet").name
+            dedup(out_file, [in_file])
 
-    log.info(f"[aggregate] done")
+    log.info(f"[dedup] done")
+    log.info(f"[aggregate] Merging parts")
+    out = out_dir / "edges.parquet"
+    dedup(out, list(out_dir.glob("part_*.parquet")))
 
 
 def page_rank(out: Path) -> None:
