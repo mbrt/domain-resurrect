@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import logging
-import os
 import sys
 
 from rich.console import Console
@@ -57,6 +56,9 @@ def init_logs(file: Path) -> None:
 
 def shuffle_one(out_dir: Path, in_file: Path, idx: int, shards: int) -> None:
     df = pl.scan_parquet(in_file)
+    size = df.select(pl.len()).collect().item()
+    log.info(f"[shuffle] {in_file} rows={size}")
+
     df_shards = (
         df.with_columns(
             (pl.col("src_dom").hash() % shards).alias("shard")
@@ -65,7 +67,7 @@ def shuffle_one(out_dir: Path, in_file: Path, idx: int, shards: int) -> None:
     df_shards.sink_parquet(
         pl.PartitionByKey(
             base_path=out_dir,
-            file_path=lambda ctx: f"shard={ctx.keys[0].raw_value:04d}/tmp-{idx:02d}.parquet",
+            file_path=lambda ctx: f"shard={ctx.keys[0].raw_value:04d}/edges-{idx:02d}.parquet",
             by="shard",
             include_key=False,
         ),
@@ -92,17 +94,46 @@ def shuffle(out_dir: Path, in_dir: Path, shards: int) -> None:
     log.info(f"[shuffle] done")
 
 
+def reduce_one(in_dir: Path) -> None:
+    map_df = pl.scan_parquet(in_dir / "edges-*.parquet")
+    edges = (
+        map_df.group_by("src_dom", "tgt_dom")
+        .agg(pl.col("count").sum().alias("count"))
+        .sort("src_dom")
+    )
+    edges.sink_parquet(in_dir / "edges.parquet", compression="snappy")
+
+    # Clean up tmp files
+    for tmp_file in in_dir.glob("edges-*.parquet"):
+        tmp_file.unlink()
+
+
+def reduce(out_dir: Path, shards: int) -> None:
+    log.info(f"[reduce] start, {shards=}")
+
+    with make_progress() as progress:
+        for shard in progress.track(
+            range(shards),
+            description="reducing",
+        ):
+            in_dir = out_dir / f"shard={shard:04d}"
+            if not in_dir.exists() or not any(in_dir.glob("edges-*.parquet")):
+                log.info(f"[reduce] skip empty shard {shard}")
+                continue
+            reduce_one(in_dir)
+
+    log.info(f"[reduce] done")
+
+
 def page_rank(out_dir: Path, shards: int) -> None:
-    log.info(f"[page_rank] start, {shards=}")
     pass
-    log.info(f"[page_rank] done")
 
 
 @click.command()
 @click.option('--out-dir', required=True, type=click.Path(), help='Output directory')
 @click.option('--in-dir', default='/tmp/domres/map', type=click.Path(), help='Input directory')
-@click.option('--shards', default=256, type=int, help='Number of shards')
-@click.option('--phase', default='all', type=click.Choice(['all', 'shuffle', 'page_rank']), help='Phase to run')
+@click.option('--shards', default=128, type=int, help='Number of shards')
+@click.option('--phase', default='all', type=click.Choice(['all', 'shuffle', 'reduce', 'page_rank']), help='Phase to run')
 @click.option('--log-file', default=None, type=click.Path(), help='Log file')
 def main(
     out_dir: str,
@@ -118,6 +149,8 @@ def main(
     try:
         if phase in ('all', 'shuffle'):
             shuffle(Path(out_dir), Path(in_dir), shards)
+        if phase in ('all', 'reduce'):
+            reduce(Path(out_dir), shards)
         if phase in ('all', 'page_rank'):
             page_rank(Path(out_dir), shards)
     except Exception as e:
