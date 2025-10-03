@@ -6,7 +6,7 @@ test: test-python test-go
 
 # Test targets
 test-python:
-	uv run pytest test_reducer.py
+	uv run pytest test_*.py
 
 test-go:
 	go test . -v

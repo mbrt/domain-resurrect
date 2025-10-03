@@ -349,8 +349,10 @@ def update_spamicity_scores(
         .join(contribs, left_on="node", right_on="tgt_dom", how="left")
         .with_columns(
             (
-                damping * pl.col("contrib").fill_null(strategy="zero")
-                / pl.col("out_weight")
+                (
+                    damping * pl.col("contrib").fill_null(strategy="zero")
+                    / pl.col("out_weight")
+                ).fill_nan(0)
                 + (1 - damping) * pl.col("bias")
             )
             .alias("score")

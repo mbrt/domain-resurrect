@@ -427,11 +427,9 @@ def anti_trust_iter(out_dir: Path, shards: int, damping: float) -> None:
             dfio = PartitionedIO(out_dir, shards, shard=shard)
             edges = dfio.load("edges_anti_trust", shard=shard)
             nodes = dfio.load("nodes_anti_trust", shard=shard)
-            edges_w = weighted_edges(
-                edges.rename({"src_dom": "source", "tgt_dom": "target"})
-            )
+            edges_w = weighted_edges(edges)
             contribs = compute_contribs(edges_w, nodes)
-            dfio.save(contribs, "contribs", shard_by="target")
+            dfio.save(contribs, "contribs", shard_by="tgt_dom")
 
         for shard in progress.track(range(shards), description="updating scores"):
             dfio = PartitionedIO(out_dir, shards, shard=shard)
