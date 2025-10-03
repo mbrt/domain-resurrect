@@ -19,6 +19,28 @@ import (
 
 const testWAT = "data/CC-MAIN-2025-33-00.warc.wat.gz"
 
+func TestSplitURI(t *testing.T) {
+	tests := []struct {
+		name           string
+		uri            string
+		expectedPrefix string
+		expectedPath   string
+	}{
+		{"s3", "s3://my-bucket/dir/foo.txt", "s3://my-bucket", "dir/foo.txt"},
+		{"http", "http://localhost:8080/path.wat.gz", "http://localhost:8080", "path.wat.gz"},
+		{"file", "file:///testdata/warc.wat.gz", "file://", "testdata/warc.wat.gz"},
+		{"implicit file", "testdata/warc.wat.gz", "", "testdata/warc.wat.gz"},
+		{"absolute file", "/tmp/warc.wat.gz", "", "/tmp/warc.wat.gz"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prefix, path := splitURI(tt.uri)
+			assert.Equal(t, tt.expectedPrefix, prefix)
+			assert.Equal(t, tt.expectedPath, path)
+		})
+	}
+}
+
 func TestLocalPathReader(t *testing.T) {
 	pr, err := NewPathReader(t.Context(), "testdata")
 	require.NoError(t, err)
@@ -52,6 +74,8 @@ func TestHTTPPathReader(t *testing.T) {
 }
 
 func TestS3PathReader(t *testing.T) {
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+
 	ctx := t.Context()
 	client := newTestS3Client(t)
 	// create bucket
@@ -82,6 +106,7 @@ func TestS3PathReader(t *testing.T) {
 }
 
 func newTestS3Client(t *testing.T) *s3.Client {
+	t.Helper()
 	// https://docs.localstack.cloud/aws/integrations/testing/testcontainers/
 	ctx := t.Context()
 	container, err := localstack.Run(ctx,
