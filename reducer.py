@@ -40,6 +40,7 @@ def make_progress() -> Progress:
         *Progress.get_default_columns(),
         TimeElapsedColumn(),
         console=console,
+        transient=True,
     )
 
 
@@ -190,6 +191,7 @@ def shuffle(out_dir: Path, in_dir: Path, shards: int) -> None:
 
 
 def reduce_edges_one(base_dir: Path, num_shards: int, shard: int) -> None:
+    log.info(f"[reduce_edges] {shard=}")
     dfio = PartitionedIO(base_dir, num_shards=num_shards, shard=shard)
     map_df = dfio._load_shard("edges_shuf")
     edges = (
@@ -203,6 +205,7 @@ def reduce_edges_one(base_dir: Path, num_shards: int, shard: int) -> None:
 
 
 def shuffle_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
+    log.info(f"[shuffle_nodes] {shard=}")
     dfio = PartitionedIO(base_dir, num_shards=num_shards, shard=shard)
     edges = dfio.load("edges", shard=shard)
     # Compute nodes for each shard. It's important to re-shard nodes, as target
@@ -218,6 +221,7 @@ def shuffle_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
 
 
 def reduce_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
+    log.info(f"[reduce_nodes] {shard=}")
     dfio = PartitionedIO(base_dir, num_shards=num_shards, shard=shard)
     edges = dfio.load("edges", shard=shard)
     nodes_shuf = dfio.load("nodes_shuf", shard=shard)
@@ -272,7 +276,6 @@ def weighted_edges(edges: pl.LazyFrame) -> pl.LazyFrame:
         .join(out_degree, left_on="source", right_on="source")
         .with_columns(
             (pl.col("count") / pl.col("out_degree"))
-            .cast(pl.Float32)
             .alias("weight")
         )
         .select(["source", "target", "weight"])
@@ -337,7 +340,6 @@ def update_scores(
                 damping * pl.col("contrib").fill_null(strategy="zero") +
                 (1 - damping) * pl.col("bias")
             )
-            .cast(pl.Float32)
             .alias("score")
         )
         .drop("contrib")
@@ -367,17 +369,19 @@ def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: Path) -> None
         not_norm.select(["untrusted"]).sum()
         .collect().item()
     )
+    log.info(f"[anti_trust] normalizing nodes {N=}")
     scored = (
         not_norm
         .with_columns(
-            (pl.col("untrusted") / N).cast(pl.Float32).alias("score"),
-            (pl.col("untrusted") / N).cast(pl.Float32).alias("bias"),
+            (pl.col("untrusted") / N).alias("score"),
+            (pl.col("untrusted") / N).alias("bias"),
         )
         .select(["node", "score", "bias"])
     )
     dfio.save(scored, "nodes_anti_trust", shard_by="node")
 
     # We also need to reverse the edges and shuffle them by source
+    log.info(f"[anti_trust] shuffling edges")
     edges = dfio.load("edges")
     reversed_edges = (
         edges
@@ -387,40 +391,55 @@ def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: Path) -> None
     log.info(f"[anti_trust] prepare done")
 
 
-def anti_trust(out_dir: Path, shards: int, untrusted_file: Path, n_iter: int) -> None:
-    prepare_anti_trust(out_dir, shards, untrusted_file)
+def anti_trust_iter(out_dir: Path, shards: int) -> None:
+    with make_progress() as progress:
+        for shard in progress.track(range(shards), description="computing contribs"):
+            dfio = PartitionedIO(out_dir, shards, shard=shard)
+            edges = dfio.load("edges_anti_trust", shard=shard)
+            nodes = dfio.load("nodes_anti_trust", shard=shard)
+            edges_w = weighted_edges(
+                edges.rename({"src_dom": "source", "tgt_dom": "target"})
+            )
+            contribs = compute_contribs(edges_w, nodes)
+            dfio.save(contribs, "contribs", shard_by="target")
 
-    # Run the PageRank iterations
+        for shard in progress.track(range(shards), description="updating scores"):
+            dfio = PartitionedIO(out_dir, shards, shard=shard)
+            contribs = dfio.load("contribs", shard=shard)
+            nodes = dfio.load("nodes_anti_trust", shard=shard)
+            updated = update_scores(nodes, contribs)
+            dfio.save(updated, "nodes_anti_trust_new")
+
+        # Clean up contribs and rotate nodes
+        dfio = PartitionedIO(out_dir, shards)
+        dfio.rename("nodes_anti_trust_new", "nodes_anti_trust")
+        dfio.delete("contribs")
+
+
+def anti_trust(out_dir: Path, untrusted: Path, shards: int, n_iter: int) -> None:
+    prepare_anti_trust(out_dir, shards, untrusted)
+
     log.info(f"[anti_trust] start iterations, {n_iter=}")
     with make_progress() as progress:
-        for _ in progress.track(
+        for i in progress.track(
             range(n_iter), description="running anti_trust pass",
         ):
-            for shard in range(shards):
-                dfio = PartitionedIO(out_dir, shards, shard=shard)
-                edges = dfio.load("edges_anti_trust", shard=shard)
-                nodes = dfio.load("nodes_anti_trust", shard=shard)
-                edges_w = weighted_edges(
-                    edges.rename({"src_dom": "source", "tgt_dom": "target"})
-                )
-                contribs = compute_contribs(edges_w, nodes)
-                dfio.save(contribs, "contribs", shard_by="target")
+            log.info(f"[anti_trust] iteration {i+1}/{n_iter}")
+            anti_trust_iter(out_dir, shards)
 
-            for shard in range(shards):
-                dfio = PartitionedIO(out_dir, shards, shard=shard)
-                contribs = dfio.load("contribs", shard=shard)
-                nodes = dfio.load("nodes_anti_trust", shard=shard)
-                updated = update_scores(nodes, contribs)
-                dfio.save(updated, "nodes_anti_trust_new")
-
-            # Clean up contribs and rotate nodes
-            dfio = PartitionedIO(out_dir, shards)
-            dfio.rename("nodes_anti_trust_new", "nodes_anti_trust")
-            dfio.delete("contribs")
+    log.info(f"[anti_trust] done")
 
 
-def page_rank(out_dir: Path, shards: int, n_iter: int) -> None:
-    pass
+def prepare_trust(out_dir: Path, shards: int, trusted_file: Path) -> None:
+    log.info(f"[trust_rank] prepare, {shards=}, {trusted_file=}")
+
+    trusted = pl.scan_parquet(trusted_file)
+    dfio = PartitionedIO(out_dir, shards)
+    nodes = dfio.load("nodes")
+
+
+def trust_rank(out_dir: Path, trusted: Path, shards: int, n_iter: int) -> None:
+    prepare_trust(out_dir, shards, trusted)
 
 
 def sort_ranks(out_dir: Path, shards: int) -> None:
@@ -432,9 +451,10 @@ def sort_ranks(out_dir: Path, shards: int) -> None:
 @click.option('--out-dir', required=True, type=click.Path(), help='Output directory')
 @click.option('--shards', default=128, type=int, help='Number of shards')
 @click.option('--phase', default='all',
-              type=click.Choice(['all', 'shuffle', 'reduce', 'anti_trust', 'page_rank']),
+              type=click.Choice(['all', 'shuffle', 'reduce', 'anti_trust', 'trust_rank']),
               help='Phase to run')
 @click.option('--untrusted', type=click.Path(), help='Untrusted domains file')
+@click.option('--trusted', type=click.Path(), help='Trusted domains file')
 @click.option('--iters', default=15, type=int, help='Number of PageRank iterations')
 @click.option('--log-file', default=None, type=click.Path(), help='Log file')
 @click.option('--verbose', is_flag=True, help='Enable verbose logging')
@@ -444,6 +464,7 @@ def main(
     shards: int,
     phase: str,
     untrusted: str | None,
+    trusted: str | None,
     iters: int,
     log_file: str | None,
     verbose: bool,
@@ -459,9 +480,11 @@ def main(
         if phase in ('all', 'anti_trust'):
             if untrusted is None:
                 raise ValueError("untrusted file is required for anti_trust phase")
-            anti_trust(Path(out_dir), shards, Path(untrusted), iters)
-        if phase in ('all', 'page_rank'):
-            page_rank(Path(out_dir), shards, iters)
+            anti_trust(Path(out_dir), Path(untrusted), shards, iters)
+        if phase in ('all', 'trust_rank'):
+            if trusted is None:
+                raise ValueError("trusted file is required for trust_rank phase")
+            trust_rank(Path(out_dir), Path(trusted), shards, iters)
             sort_ranks(Path(out_dir), shards)
 
     except Exception as e:

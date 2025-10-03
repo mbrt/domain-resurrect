@@ -65,7 +65,7 @@ class TestAntiTrust:
         anti_trust(
             out_dir=temp_dir,
             shards=shards,
-            untrusted_file=temp_dir / "untrusted.parquet",
+            untrusted=temp_dir / "untrusted.parquet",
             n_iter=1,
         )
         scores = (
