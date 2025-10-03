@@ -65,7 +65,11 @@ def aggregate(out: Path, tmp: Path) -> None:
         map_df.group_by("src_dom", "tgt_dom")
         .agg(pl.col("count").sum().alias("count"))
     )
-    edges.sink_parquet(out / "edges.parquet", compression="snappy")
+    edges.sink_parquet(
+        out / "edges.parquet",
+        compression="snappy",
+        engine="streaming",
+    )
     log.info(f"[aggregate] done")
 
 
@@ -80,7 +84,7 @@ def page_rank(out: Path) -> None:
         edges.select("src_dom").rename({"src_dom": "node"}),
         edges.select("tgt_dom").rename({"tgt_dom": "node"}),
     ]).unique()
-    N = nodes.select(pl.len()).collect().item()
+    N = nodes.select(pl.len()).collect(engine="streaming").item()
     log.info(f"[page_rank] N={N}")
 
     # Out-degree
@@ -94,7 +98,11 @@ def page_rank(out: Path) -> None:
     rank_file = out / "ranks.parquet"
 
     # Initialize ranks to uniform
-    nodes.with_columns(rank=pl.lit(1.0 / N)).sink_parquet(rank_file)
+    nodes.with_columns(rank=pl.lit(1.0 / N)).sink_parquet(
+        rank_file,
+        compression="snappy",
+        engine="streaming",
+    )
 
     with make_progress() as progress:
         for i in progress.track(
@@ -129,7 +137,11 @@ def page_rank(out: Path) -> None:
 
             # Overwrite parquet
             tmp_file = rank_file.with_suffix(".tmp")
-            new_ranks.sink_parquet(tmp_file)
+            new_ranks.sink_parquet(
+                tmp_file,
+                compression="snappy",
+                engine="streaming",
+            )
             os.replace(tmp_file, rank_file)  # atomic replace
 
     log.info(f"[page_rank] done")
