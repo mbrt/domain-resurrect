@@ -57,7 +57,7 @@ class TestAntiTrust:
         shards = 4
 
         prepare_list(
-            in_file="testdata/data/untrusted.txt",
+            in_files=["testdata/data/untrusted.txt"],
             out_file=temp_dir / "untrusted.parquet"
         )
         shuffle(in_dir=Path("testdata/map"), out_dir=temp_dir, shards=shards)

@@ -33,6 +33,8 @@ notebook = [
     "scipy>=1.16.2",
     "scikit-learn>=1.7.2",
     "graphviz>=0.21",
+    "datasets>=4.1.1",
+    "ipywidgets>=8.1.7",
 ]
 
 [tool.uv]
