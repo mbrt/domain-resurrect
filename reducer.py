@@ -430,12 +430,102 @@ def anti_trust(out_dir: Path, untrusted: Path, shards: int, n_iter: int) -> None
     log.info(f"[anti_trust] done")
 
 
+def add_trust_score(
+        nodes: pl.LazyFrame,
+        trusted: pl.LazyFrame,
+        trusted_ratio: float = 0.85,
+) -> pl.LazyFrame:
+    """Normalize trust score from nodes."""
+    trusted = (
+        trusted
+        .rename({"score": "trust_score"})
+        .select(["domain", "trust_score"])
+    )
+    not_norm = (
+        nodes
+        .join(trusted, left_on="node", right_on="domain", how="left")
+    )
+    tot_score = (
+        not_norm.select(["trust_score"]).sum()
+        .collect().item()
+    )
+    num_unscored = (
+        not_norm
+        .filter(pl.col("trust_score").is_null())
+        .select(pl.len())
+        .collect().item()
+    )
+    log.info(f"[trust_rank] trust {tot_score=}, {num_unscored=}")
+    # Assign 85% of the trust score to the trusted set and split the rest over
+    # all unscored
+    min_score = (1.0 - trusted_ratio) / num_unscored if num_unscored > 0 else 0.0
+
+    scored = (
+        not_norm
+        .fill_null(min_score)
+        .with_columns(
+            (pl.col("trust_score") / tot_score * trusted_ratio).alias("trust_score"),
+        )
+    )
+    return scored
+
+
+def normalize_anti_trust_score(nodes: pl.LazyFrame) -> pl.LazyFrame:
+    nodes = (
+        nodes
+        .with_columns(
+            pl.col("anti_trust_score")
+            .clip(lower_bound=0)
+        )
+    )
+    bounds = (
+        nodes.select(
+            pl.col("anti_trust_score").min().alias("min"),
+            pl.col("anti_trust_score").max().alias("max"),
+        )
+        .collect()
+    )
+    min_score, max_score = bounds["min"][0], bounds["max"][0]
+    score_range = max_score - min_score
+    log.info(f"[trust_rank] anti_trust ({min_score=}, {max_score=})")
+
+    # Normalize to [0, 1]
+    normalized = (
+        nodes
+        .with_columns(
+            (pl.col("anti_trust_score") / score_range + min_score)
+            .alias("anti_trust_score"),
+        )
+    )
+    return normalized
+
+
 def prepare_trust(out_dir: Path, shards: int, trusted_file: Path) -> None:
     log.info(f"[trust_rank] prepare, {shards=}, {trusted_file=}")
 
     trusted = pl.scan_parquet(trusted_file)
     dfio = PartitionedIO(out_dir, shards)
-    nodes = dfio.load("nodes")
+    nodes = (
+        dfio.load("nodes_anti_trust")
+        .rename({"score": "anti_trust_score"})
+    )
+
+    trust_scored = add_trust_score(nodes, trusted)
+    normalized = normalize_anti_trust_score(trust_scored)
+
+    scored = (
+        normalized
+        .rename({
+            "trust_score": "score",
+            "anti_trust_score": "spamicity",
+        })
+        .with_columns(
+            pl.col("score").alias("bias"),
+        )
+    )
+
+    log.info(f"[trust_rank] normalizing nodes")
+    dfio.save(scored, "nodes_trust", shard_by="node")
 
 
 def trust_rank(out_dir: Path, trusted: Path, shards: int, n_iter: int) -> None:
