@@ -60,23 +60,24 @@ def make_progress() -> Progress:
     )
 
 
-def stream_parquet_safe(path: Path, colname: str) -> Iterator[pa.Table]:
+def stream_parquet_safe(path: Path) -> Iterator[pa.Table]:
     # open parquet in row-group iterator
     parquet_file = pq.ParquetFile(path)
 
     for batch in parquet_file.iter_batches(batch_size=BATCH_SIZE):
-        # repair one column
-        raw = batch[colname].cast(pa.binary()).to_pylist()
-        fixed = [
-            None if v is None else bytes(v).decode("utf-8", errors="replace")
-            for v in raw
-        ]
+        # check which rows are broken
+        raw = batch["tgt_dom"].cast(pa.binary()).to_pylist()
+        keep_idx = []
+        for i, v in enumerate(raw):
+            try:
+                bytes(v).decode("utf-8")
+                keep_idx.append(i)
+            except UnicodeDecodeError:
+                # skip the row
+                continue
+
         batch = (
-            batch.set_column(
-                batch.schema.get_field_index(colname),
-                colname,
-                pl.Series(fixed).to_arrow()
-            )
+            batch.take(pa.array(keep_idx))
             .cast(pa.schema([
                 ("src_dom", pa.string()),
                 ("tgt_dom", pa.string()),
@@ -95,7 +96,7 @@ def fix_file(in_file: Path, out_file: Path) -> None:
         ("count", pa.int32()),
     ])
     writer = pq.ParquetWriter(out_file, schema)
-    for df_chunk in stream_parquet_safe(in_file, "tgt_dom"):
+    for df_chunk in stream_parquet_safe(in_file):
         writer.write_table(df_chunk)
     writer.close()
 
