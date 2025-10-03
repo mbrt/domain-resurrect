@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,6 +18,12 @@ import (
 func NewPathReader(ctx context.Context, prefix string) (PathReader, error) {
 	if strings.HasPrefix(prefix, "s3://") {
 		return newS3PathReader(ctx, prefix)
+	}
+	if strings.HasPrefix(prefix, "http://") || strings.HasPrefix(prefix, "https://") || strings.HasPrefix(prefix, "//") {
+		return httpPathReader{
+			client:  http.DefaultClient,
+			baseURL: strings.TrimSuffix(prefix, "/") + "/",
+		}, nil
 	}
 	if strings.HasPrefix(prefix, "file://") || !strings.Contains(prefix, "://") {
 		return localFSPathReader{
@@ -57,7 +64,9 @@ func newS3PathReader(ctx context.Context, prefix string) (PathReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := s3.NewFromConfig(cfg)
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+		o.UsePathStyle = true
+	})
 	return s3PathReader{
 		client: client,
 		bucket: bucket,
@@ -81,4 +90,24 @@ func (r s3PathReader) OpenPath(ctx context.Context, path string) (io.ReadCloser,
 		return nil, err
 	}
 	return result.Body, nil
+}
+
+type httpPathReader struct {
+	client  *http.Client
+	baseURL string
+}
+
+func (r httpPathReader) OpenPath(ctx context.Context, path string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.baseURL+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("failed to get %q: %v", path, resp.Status)
+	}
+	return resp.Body, nil
 }
