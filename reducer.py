@@ -6,6 +6,11 @@ import os
 
 from rich.console import Console
 from rich.logging import RichHandler
+from rich.progress import (
+    Progress,
+    SpinnerColumn,
+    TimeElapsedColumn
+)
 import click
 import polars as pl
 
@@ -27,6 +32,13 @@ logging.basicConfig(
 )
 log = logging.getLogger('rich')
 
+def make_progress() -> Progress:
+    return Progress(
+        SpinnerColumn(),
+        *Progress.get_default_columns(),
+        TimeElapsedColumn(),
+        console=console,
+    )
 
 def aggregate(out: Path, tmp: Path) -> None:
     infiles = tmp.glob("part_*.parquet")
@@ -66,34 +78,37 @@ def page_rank(out: Path) -> None:
     # Initialize ranks to uniform
     nodes.with_columns(rank=pl.lit(1.0 / N)).sink_parquet(rank_file)
 
-    for i in range(n_iter):
-        log.info(f"[page_rank] iter={i+1}/{n_iter}")
+    with make_progress() as progress:
+        for i in progress.track(
+            range(n_iter), total=n_iter, description="[page_rank] Iterate",
+        ):
+            log.info(f"[page_rank] iter={i+1}/{n_iter}")
 
-        # Read last ranks
-        ranks = pl.scan_parquet(rank_file)
-        # Contributions
-        contribs = (
-            edges.join(ranks, left_on="src_dom", right_on="node")
-            .join(outdeg, on="src_dom")
-            .with_columns(
-                (pl.col("rank") * pl.col("count") / pl.col("out_weight")).alias("contrib")
+            # Read last ranks
+            ranks = pl.scan_parquet(rank_file)
+            # Contributions
+            contribs = (
+                edges.join(ranks, left_on="src_dom", right_on="node")
+                .join(outdeg, on="src_dom")
+                .with_columns(
+                    (pl.col("rank") * pl.col("count") / pl.col("out_weight")).alias("contrib")
+                )
+                .group_by("tgt_dom")
+                .agg(pl.sum("contrib").alias("rank"))
+                .rename({"tgt_dom": "node"})
             )
-            .group_by("tgt_dom")
-            .agg(pl.sum("contrib").alias("rank"))
-            .rename({"tgt_dom": "node"})
-        )
-        # New ranks
-        new_ranks = contribs.with_columns(
-            (((1 - damping) / N) + damping * pl.col("rank")).alias("rank")
-        )
+            # New ranks
+            new_ranks = contribs.with_columns(
+                (((1 - damping) / N) + damping * pl.col("rank")).alias("rank")
+            )
 
-        if i == 0:
-            log.info("[page_rank] plan:\n" + new_ranks.explain(engine='streaming'))
+            if i == 0:
+                log.info("[page_rank] plan:\n" + new_ranks.explain(engine='streaming'))
 
-        # Overwrite parquet
-        tmp_file = rank_file.with_suffix(".tmp")
-        new_ranks.sink_parquet(tmp_file)
-        os.replace(tmp_file, rank_file)  # atomic replace
+            # Overwrite parquet
+            tmp_file = rank_file.with_suffix(".tmp")
+            new_ranks.sink_parquet(tmp_file)
+            os.replace(tmp_file, rank_file)  # atomic replace
 
     log.info(f"[page_rank] done")
 
