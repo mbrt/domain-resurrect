@@ -23,6 +23,7 @@ func TestETLD1(t *testing.T) {
 		{"ftp://example.com", "example.com"},
 		{"http://localhost", ""},
 		{"http://127.0.0.1", ""},
+		{"http://天氣即時影像.com", "xn--o1q27dk9g2phj7i77i.com"}, // Punycode normalized
 		{"", ""},
 		{"  Http://example.com", "example.com"},
 	}

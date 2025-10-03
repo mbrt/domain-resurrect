@@ -25,6 +25,7 @@ import (
 	"github.com/bytedance/sonic"
 	"github.com/parquet-go/parquet-go"
 	"github.com/parquet-go/parquet-go/compress/snappy"
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 	"golang.org/x/sync/errgroup"
 )
@@ -165,8 +166,10 @@ func effectiveTLDPlusOne(domain string) (string, error) {
 	return domain[1+strings.LastIndexByte(domain[:i], '.'):], nil
 }
 
-// etld1 extracts the effective top-level domain plus one from a URL
-// Returns an empty string if the URL is invalid or doesn't have a valid eTLD+1
+// etld1 extracts the effective top-level domain plus one from a URL.
+//
+// Returns an empty string if the URL is invalid or doesn't have a valid eTLD+1.
+// The result is normalized to punycode (ASCII-compatible encoding)
 func etld1(rawURL string) string {
 	if rawURL == "" {
 		return ""
@@ -181,8 +184,13 @@ func etld1(rawURL string) string {
 	if hostname == "" {
 		return ""
 	}
+	// Convert hostname to ASCII (punycode) for normalization
+	asciiHostname, err := idna.ToASCII(hostname)
+	if err != nil {
+		return ""
+	}
 	// Get the effective TLD plus one
-	etldPlusOne, err := effectiveTLDPlusOne(hostname)
+	etldPlusOne, err := effectiveTLDPlusOne(asciiHostname)
 	if err != nil || !utf8.ValidString(etldPlusOne) {
 		return ""
 	}
