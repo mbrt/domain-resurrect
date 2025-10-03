@@ -105,6 +105,14 @@ func TestS3PathReader(t *testing.T) {
 	assert.Equal(t, string(b), "hello world")
 }
 
+func TestStatsReader(t *testing.T) {
+	ResetStats()
+	require.Equal(t, int64(0), ReadBytes())
+	r := WithStats(io.NopCloser(strings.NewReader("hello world")))
+	b, _ := io.ReadAll(r)
+	assert.Equal(t, len(b), int(ReadBytes()))
+}
+
 func newTestS3Client(t *testing.T) *s3.Client {
 	t.Helper()
 	// https://docs.localstack.cloud/aws/integrations/testing/testcontainers/

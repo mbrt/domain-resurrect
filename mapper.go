@@ -138,7 +138,7 @@ func readWATpaths(ctx context.Context, pathsURI string) ([]string, error) {
 	}
 	defer file.Close()
 
-	var reader io.Reader = file
+	var reader io.Reader = WithStats(file)
 
 	// Check if file is gzipped
 	if strings.HasSuffix(pathsURI, ".gz") {
@@ -163,7 +163,7 @@ func readWATpaths(ctx context.Context, pathsURI string) ([]string, error) {
 		return nil, fmt.Errorf("error reading paths file: %w", err)
 	}
 
-	slog.Info("Read WAT paths", "count", len(paths))
+	slog.Info("Read WAT paths", "count", len(paths), "bytes_read", ReadBytes())
 	return paths, nil
 }
 
@@ -301,6 +301,7 @@ func (w *MapperWorker) openWAT(ctx context.Context, watPath string) (io.ReadClos
 	if err != nil {
 		return file, fmt.Errorf("failed to open WAT file: %w", err)
 	}
+	file = WithStats(file)
 	// Check if file appears to be gzipped
 	if strings.HasSuffix(watPath, ".gz") {
 		// Try to create gzip reader, but fall back to plain file if it fails
@@ -422,6 +423,7 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 					"completed", i,
 					"total", len(watPaths),
 					"stats", allStats.String(),
+					"read_bytes", ReadBytes(),
 				)
 			}
 		}
