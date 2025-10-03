@@ -2,7 +2,7 @@
 
 These were identified as dangling and highly ranked:
 
-* versiti.co (rank: 677) $165
+* versiti.co (rank: 677) $165 [seems out of business startup]
 * wezhan.net (rank: 1886) X
 * cr3ation.net (rank: 2043) $11.86 [sources only from random ovh.net sites]
 * academywithtiktok.com (rank: 2895) X
