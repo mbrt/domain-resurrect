@@ -20,6 +20,7 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/parquet-go/parquet-go"
+	"github.com/parquet-go/parquet-go/compress/snappy"
 	"golang.org/x/net/publicsuffix"
 	"golang.org/x/sync/errgroup"
 )
@@ -210,14 +211,15 @@ type WATParseResult struct {
 
 // DomainPair represents a relationship between two domains.
 type DomainPair struct {
-	SourceDomain string `parquet:"src_dom,snappy"`
-	TargetDomain string `parquet:"tgt_dom,snappy"`
-	Count        int    `parquet:"count,snappy"`
+	SourceDomain string `parquet:"src_dom"`
+	TargetDomain string `parquet:"tgt_dom"`
+	Count        int    `parquet:"count"`
 }
 
 // MapperWorker processes WAT files and writes results to Parquet
 type MapperWorker struct {
 	pr         PathReader
+	outPath    string
 	flushEvery int
 	batch      []DomainPair
 	counts     Counts
@@ -226,23 +228,22 @@ type MapperWorker struct {
 
 // NewMapperWorker creates a new worker instance
 func NewMapperWorker(pr PathReader, outPath string, flushEvery int) (*MapperWorker, error) {
-	w, err := os.Create(outPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create output file: %w", err)
-	}
-	schema := parquet.SchemaOf(new(DomainPair))
-	pw := parquet.NewGenericWriter[DomainPair](w, schema)
-	return &MapperWorker{
+	w := &MapperWorker{
 		pr:         pr,
+		outPath:    outPath,
 		flushEvery: flushEvery,
 		batch:      make([]DomainPair, 0),
 		counts:     Counts{},
-		writer:     pw,
-	}, nil
-}
-
-func (w *MapperWorker) Close() error {
-	return w.writer.Close()
+	}
+	// Initialize the writer and close it right away, to truncate the parquet
+	// and verify these will both work.
+	if err := w.openWriter(true); err != nil {
+		return nil, fmt.Errorf("failed to open Parquet writer: %w", err)
+	}
+	if err := w.flush(true); err != nil {
+		return nil, fmt.Errorf("failed to close Parquet writer: %w", err)
+	}
+	return w, nil
 }
 
 // Ingest processes a WAT file and returns processing statistics
@@ -252,6 +253,10 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 		return w.counts, fmt.Errorf("failed to open WAT file: %w", err)
 	}
 	defer reader.Close()
+
+	if err := w.openWriter(false); err != nil {
+		return w.counts, fmt.Errorf("failed to open Parquet writer: %w", err)
+	}
 
 	scanner := bufio.NewScanner(reader)
 	// Make sure the scanner can scan big entries.
@@ -285,14 +290,14 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 		}
 
 		if len(w.batch) >= w.flushEvery {
-			if err := w.flush(); err != nil {
+			if err := w.flush(false); err != nil {
 				return w.counts, fmt.Errorf("failed to flush batch: %w", err)
 			}
 		}
 	}
 
 	// Flush remaining records
-	if err := w.flush(); err != nil {
+	if err := w.flush(true); err != nil {
 		return w.counts, fmt.Errorf("failed to flush final batch: %w", err)
 	}
 
@@ -313,14 +318,37 @@ func (w *MapperWorker) openWAT(ctx context.Context, watPath string) (io.ReadClos
 	return file, nil
 }
 
-// flush moves the current batch to allRecords and clears the batch
-func (w *MapperWorker) flush() error {
-	if len(w.batch) == 0 {
-		return nil
+func (w *MapperWorker) openWriter(truncate bool) error {
+	var (
+		f   *os.File
+		err error
+	)
+	if truncate {
+		f, err = os.Create(w.outPath)
+	} else {
+		f, err = os.OpenFile(w.outPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0644)
 	}
-	_, err := w.writer.Write(w.batch)
-	w.batch = w.batch[:0] // Clear batch
-	return err
+	if err != nil {
+		return fmt.Errorf("failed to create output file: %w", err)
+	}
+	schema := parquet.SchemaOf(new(DomainPair))
+	w.writer = parquet.NewGenericWriter[DomainPair](f, schema, parquet.Compression(&snappy.Codec{}))
+	return nil
+}
+
+// flush moves the current batch to allRecords and clears the batch
+func (w *MapperWorker) flush(close bool) error {
+	if len(w.batch) > 0 {
+		_, err := w.writer.Write(w.batch)
+		w.batch = w.batch[:0] // Clear batch
+		if err != nil {
+			return err
+		}
+	}
+	if close {
+		return w.writer.Close()
+	}
+	return nil
 }
 
 // Set up worker pool
@@ -387,11 +415,6 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 			if err != nil {
 				return err
 			}
-			defer func() {
-				if err := mapper.Close(); err != nil {
-					slog.Error("Failed to close mapper", "worker", j, "error", err)
-				}
-			}()
 
 			for job := range jobs {
 				if err := ctx.Err(); err != nil {
