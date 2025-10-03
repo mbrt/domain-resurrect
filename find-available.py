@@ -11,11 +11,12 @@ from rich.progress import (
     TimeElapsedColumn
 )
 import click
-import dns.asyncresolver as dns
+import dns.asyncresolver as adns
+import dns.resolver as dns
 import polars as pl
 
 
-resolver = dns.Resolver()
+resolver = adns.Resolver()
 resolver.timeout = 2
 resolver.lifetime = 5
 
@@ -50,8 +51,11 @@ async def resolve(domain) -> tuple[str, bool]:
     try:
         _ = await resolver.resolve(domain)
         return domain, True
-    except Exception:
+    except dns.NXDOMAIN:
         return domain, False
+    except Exception:
+        # Treat other errors as "something went wrong, but domain may exist"
+        return domain, True
 
 
 async def run(ranks_file):
@@ -59,7 +63,7 @@ async def run(ranks_file):
     domains = (
         df.filter(pl.col("out_weight") == 0)
         .select(["domain", "rank"])
-        .limit(1000)
+        .limit(10_000)
     )
 
     ranked_domains = {
@@ -75,7 +79,7 @@ async def run(ranks_file):
                 description="Checking domain availability...",
         ):
             domain, ok = await coro
-            if not ok:
+            if not ok and not domain.endswith('.cn'):
                 log.info(f"[AVAILABLE] {domain} (rank: {ranked_domains[domain]})")
 
 
