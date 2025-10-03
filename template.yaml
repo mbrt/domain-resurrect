@@ -101,6 +101,23 @@ Resources:
       SubnetId: !Ref PrivateSubnet1
       RouteTableId: !Ref PrivateRouteTable
 
+  S3VPCEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcId: !Ref VPC
+      RouteTableIds:
+        - !Ref PublicRouteTable
+        - !Ref PrivateRouteTable
+      VpcEndpointType: Gateway
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: "s3:*"
+            Resource: "*"
+
   VM:
     Type: AWS::EC2::Instance
     Properties:
@@ -120,18 +137,15 @@ Resources:
 
           apt update
           apt install -y zip
-          cd /home/ssm-user
           curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
           unzip awscliv2.zip
           ./aws/install
           rm -rf aws awscliv2.zip
 
-          aws s3 cp --recursive s3://${S3Bucket}/code .
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          source /home/ssm-user/.local/bin/env
-
-          uv sync
-          chmod +x mapper
+          aws s3 cp --recursive s3://${S3Bucket}/code /home/ubuntu
+          su --session-command \
+            'curl -LsSf https://astral.sh/uv/install.sh | sh' \
+            ubuntu
 
   VMInstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -164,13 +178,12 @@ Resources:
                 Resource: '*'
               - Effect: Allow
                 Action:
-                  - s3:Get*
-                  - s3:Put*
-                  - s3:List*
-                  - s3:DeleteObject
+                  - s3:*
                 Resource:
                   - !Sub 'arn:aws:s3:::${S3Bucket}/*'
                   - !Sub 'arn:aws:s3:::${S3Bucket}'
+                  - "arn:aws:s3:::commoncrawl"
+                  - "arn:aws:s3:::commoncrawl/*"
 
   VMSecurityGroup:
     Type: AWS::EC2::SecurityGroup
