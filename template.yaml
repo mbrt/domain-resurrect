@@ -121,7 +121,7 @@ Resources:
   VM:
     Type: AWS::EC2::Instance
     Properties:
-      InstanceType: t2.large
+      InstanceType: c5ad.8xlarge
       ImageId: ami-0360c520857e3138f  # Ubuntu 24.04
       IamInstanceProfile: !Ref VMInstanceProfile
       SubnetId: !Ref PrivateSubnet1
@@ -143,14 +143,15 @@ Resources:
           rm -rf aws awscliv2.zip
 
           cat <<'EOF' >> /home/ubuntu/.bashrc
-          BUCKET=${S3Bucket}
+          S3_BUCKET_NAME=${S3Bucket}
           AWS_DEFAULT_REGION=${AWS::Region}
           AWS_REGION=${AWS::Region}
           EOF
-          aws s3 cp --recursive s3://${S3Bucket}/code /home/ubuntu
           su --session-command \
             'curl -LsSf https://astral.sh/uv/install.sh | sh' \
             - ubuntu
+          aws s3 cp --recursive s3://${S3Bucket}/code /home/ubuntu
+          chown -R ubuntu:ubuntu /home/ubuntu
 
   VMInstanceProfile:
     Type: AWS::IAM::InstanceProfile

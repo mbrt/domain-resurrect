@@ -20,5 +20,5 @@ uv run ./reducer.py \
     --out-dir out/reduce \
     --log-file "${LOG_FILE}"
 
-aws s3 cp --recursive out/reduce s3://$S3_BUCKET_NAME/out/reduce
-aws s3 cp "${LOG_FILE}" s3://$S3_BUCKET_NAME/logs/$(basename "${LOG_FILE}")
+aws s3 cp --recursive out/reduce "s3://${S3_BUCKET_NAME}/out/reduce"
+aws s3 cp "${LOG_FILE}" "s3://${S3_BUCKET_NAME}/out/logs/$(basename "${LOG_FILE}")"
