@@ -55,12 +55,8 @@ def init_logs(file: Path) -> None:
     log.addHandler(file_handler)
 
 
-def shuffle(out_dir: Path, in_dir: Path, shards: int) -> None:
-    in_files = sorted(list(in_dir.glob("part_*.parquet")))
-    log.info(f"[shuffle] start: files={len(in_files)} {shards=}")
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    df = pl.scan_parquet(in_files)
+def shuffle_one(out_dir: Path, in_file: Path, idx: int, shards: int) -> None:
+    df = pl.scan_parquet(in_file)
     df_shards = (
         df.with_columns(
             (pl.col("src_dom").hash() % shards).alias("shard")
@@ -69,13 +65,30 @@ def shuffle(out_dir: Path, in_dir: Path, shards: int) -> None:
     df_shards.sink_parquet(
         pl.PartitionByKey(
             base_path=out_dir,
-            file_path=lambda ctx: f"edges_part={ctx.keys[0].raw_value:04d}.parquet",
+            file_path=lambda ctx: f"shard={ctx.keys[0].raw_value:04d}/tmp-{idx:02d}.parquet",
             by="shard",
             include_key=False,
         ),
         compression="snappy",
         engine="streaming",
+        mkdir=True,
     )
+
+
+def shuffle(out_dir: Path, in_dir: Path, shards: int) -> None:
+    in_files = sorted(list(in_dir.glob("part_*.parquet")))
+    log.info(f"[shuffle] start: files={len(in_files)} {shards=}")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    with make_progress() as progress:
+        for idx, in_file in progress.track(
+            enumerate(in_files),
+            total=len(in_files),
+            description="shuffling",
+        ):
+            shuffle_one(out_dir, in_file, idx, shards)
+
     log.info(f"[shuffle] done")
 
 
