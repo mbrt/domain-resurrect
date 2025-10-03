@@ -179,6 +179,8 @@ def shuffle(out_dir: Path, in_dir: Path, shards: int) -> None:
     in_files = sorted(list(in_dir.glob("part_*.parquet")))
     log.info(f"[shuffle] start: files={len(in_files)} {shards=}")
 
+    dfio = PartitionedIO(out_dir, shards)
+    dfio.delete("edges_shuf")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     with make_progress() as progress:
@@ -218,7 +220,6 @@ def nodes_from_edges(edges: pl.LazyFrame) -> pl.LazyFrame:
 
 
 def shuffle_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
-    log.info(f"[shuffle_nodes] {shard=}")
     dfio = PartitionedIO(base_dir, num_shards=num_shards, shard=shard)
     edges = dfio.load("edges", shard=shard)
     # Compute nodes for each shard. It's important to re-shard nodes, as target
@@ -233,7 +234,8 @@ def compute_out_weights(nodes: pl.LazyFrame, edges: pl.LazyFrame) -> pl.LazyFram
         .join(edges, left_on="node", right_on="src_dom", how="left")
         .group_by("node")
         .agg(
-            pl.col("count").fill_null(strategy="zero").sum()
+            pl.col("count").cast(pl.Int64)
+            .fill_null(strategy="zero").sum()
             .alias("out_weight")
         )
         .sort("node")
@@ -242,7 +244,6 @@ def compute_out_weights(nodes: pl.LazyFrame, edges: pl.LazyFrame) -> pl.LazyFram
 
 
 def reduce_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
-    log.info(f"[reduce_nodes] {shard=}")
     dfio = PartitionedIO(base_dir, num_shards=num_shards, shard=shard)
     edges = dfio.load("edges", shard=shard)
     nodes_shuf = dfio.load("nodes_shuf", shard=shard)
@@ -255,18 +256,27 @@ def reduce_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
 def reduce(out_dir: Path, shards: int) -> None:
     log.info(f"[reduce] start, {shards=}")
 
+    # Clean up possible previous runs
+    dfio = PartitionedIO(out_dir, shards)
+    dfio.delete("edges")
+    dfio.delete("nodes_shuf")
+    dfio.delete("nodes")
+
+    log.info(f"[reduce] reducing edges")
     with make_progress() as progress:
         for shard in progress.track(
             range(shards), description="reducing edges",
         ):
             reduce_edges_one(out_dir, shards, shard)
 
+    log.info(f"[reduce] shuffling nodes")
     with make_progress() as progress:
         for shard in progress.track(
             range(shards), description="shuffling nodes",
         ):
             shuffle_nodes_one(out_dir, shards, shard)
 
+    log.info(f"[reduce] reducing nodes")
     with make_progress() as progress:
         for shard in progress.track(
             range(shards), description="reducing nodes",
@@ -274,25 +284,6 @@ def reduce(out_dir: Path, shards: int) -> None:
             reduce_nodes_one(out_dir, shards, shard)
 
     log.info(f"[reduce] done")
-
-
-def weighted_edges(edges: pl.LazyFrame) -> pl.LazyFrame:
-    """Convert edge counts to weights."""
-    out_degree = (
-        edges.group_by("src_dom")
-        .agg(pl.sum("count").alias("out_degree"))
-        .select(["src_dom", "out_degree"])
-    )
-    edges = (
-        edges
-        .join(out_degree, left_on="src_dom", right_on="src_dom")
-        .with_columns(
-            (pl.col("count") / pl.col("out_degree"))
-            .alias("weight")
-        )
-        .select(["src_dom", "tgt_dom", "weight"])
-    )
-    return edges
 
 
 def compute_spamicity_contribs(
@@ -350,8 +341,8 @@ def update_spamicity_scores(
         .with_columns(
             (
                 (
-                    damping * pl.col("contrib").fill_null(strategy="zero")
-                    / pl.col("out_weight")
+                    damping * pl.col("contrib").fill_null(strategy="zero") /
+                    pl.col("out_weight")
                 ).fill_nan(0)
                 + (1 - damping) * pl.col("bias")
             )
@@ -407,6 +398,10 @@ def prepare_spamicity(out_dir: Path, shards: int, untrusted_file: Path) -> float
     untrusted = pl.scan_parquet(untrusted_file)
     dfio = PartitionedIO(out_dir, shards)
     nodes = dfio.load("nodes")
+
+    # Clean up possible previous runs
+    dfio.delete("edges_spamicity")
+    dfio.delete("nodes_spamicity")
 
     # Start by setting initial scores and bias
     scored, bias = add_spamicity_bias(nodes, untrusted)
@@ -516,13 +511,6 @@ def add_trust_score(
 
 
 def normalize_spamicity_score(nodes: pl.LazyFrame) -> pl.LazyFrame:
-    nodes = (
-        nodes
-        .with_columns(
-            pl.col("spamicity_score")
-            .clip(lower_bound=0)
-        )
-    )
     bounds = (
         nodes.select(
             pl.col("spamicity_score").min().alias("min"),

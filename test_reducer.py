@@ -9,10 +9,12 @@ import polars as pl
 import polars.testing as pl_testing
 
 from reducer import (
-    shuffle,
     reduce,
+    shuffle,
+    spamicity,
     update_spamicity_scores,
 )
+from prepare_trust_dataset import prepare_list
 
 
 class TestReduce:
@@ -44,6 +46,43 @@ class TestReduce:
 
 class TestSpamicity:
     """Test cases for the spamicity algorithm and related components."""
+
+    @pytest.fixture
+    def temp_dir(self):
+        """Create a temporary directory for test files."""
+        temp_dir = Path(tempfile.mkdtemp())
+        yield temp_dir
+        shutil.rmtree(temp_dir)
+
+    def test_spamicity(self, temp_dir):
+        shards = 4
+
+        prepare_list(
+            in_file="testdata/data/untrusted.txt",
+            out_file=temp_dir / "untrusted.parquet"
+        )
+        shuffle(in_dir=Path("testdata/map"), out_dir=temp_dir, shards=shards)
+        reduce(temp_dir, shards=shards)
+        spamicity(
+            out_dir=temp_dir,
+            shards=shards,
+            untrusted=temp_dir / "untrusted.parquet",
+            n_iter=3,
+        )
+        scores = (
+            pl.scan_parquet(temp_dir / "nodes_spamicity/*/*.parquet")
+            .select(["node"])
+            .sort(["node"], descending=False)
+        ).collect()
+
+        original = (
+            pl.scan_parquet(temp_dir / "nodes")
+            .select(["node"])
+            .sort(["node"], descending=False)
+        ).collect()
+
+        print(f"output in {temp_dir}/node_spamicity")
+        pl_testing.assert_frame_equal(scores, original)
 
     def test_null_contributions(self):
         nodes = pl.DataFrame(
