@@ -1,13 +1,49 @@
 [package]
 name = "mapper"
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
 
 [dependencies]
-flate2 = { version = "1.1.2", features = ["zlib-rs"], default-features = false }
+# CLI & logging
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Thread-based concurrency
+crossbeam-channel = "0.5"
+
+# JSON parsing
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Compression
+flate2 = { version = "1.1", features = ["zlib-rs"], default-features = false }
+
+# HTTP client (blocking)
+ureq = "2"
+
+# AWS S3 (blocking adapter)
+aws-config = { version = "1", features = ["behavior-version-latest"] }
+aws-sdk-s3 = "1"
+tokio = { version = "1", features = ["rt"] }
+tokio-util = { version = "0.7", features = ["io", "io-util"] }
+
+# Parquet
+parquet = "53"
+arrow = "53"
+
+# Domain parsing
+psl = "2"
+url = "2"
+
+# Utilities
+anyhow = "1"
+thiserror = "1"
+num_cpus = "1"
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
+tempfile = "3"
 
 [[bench]]
 name = "flate"

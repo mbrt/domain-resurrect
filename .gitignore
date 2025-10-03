@@ -3,6 +3,6 @@ __pycache__/
 .venv
 /data/
 logs/
-mapper
+/mapper
 __debug_bin*
 .aws-sam
