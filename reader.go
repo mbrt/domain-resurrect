@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/VividCortex/ewma"
@@ -56,63 +55,23 @@ type PathReader interface {
 	OpenPath(ctx context.Context, path string) (io.ReadCloser, error)
 }
 
-// NewReadStatsTracker creates a new ReaderStatsTracker.
-func NewReadStatsTracker() *ReaderStatsTracker {
-	r := &ReaderStatsTracker{
-		done: make(chan struct{}),
-	}
-	r.run()
-	return r
-}
-
-// ReaderStatsTracker tracks read statistics on one or more Readers.
-type ReaderStatsTracker struct {
-	readCounter atomic.Int64
-	agvSpeed    atomic.Int64
-	done        chan struct{}
-}
-
 // TrackReader wraps an io.ReadCloser with statistics tracking.
-func (s *ReaderStatsTracker) TrackReader(r io.ReadCloser) io.ReadCloser {
-	return statsReader{counter: &s.readCounter, ReadCloser: r}
+func TrackReader(r io.ReadCloser) *ReaderStatsTracker {
+	return &ReaderStatsTracker{
+		ReadCloser: r,
+	}
 }
 
-// ReadBytes returns the total number of bytes read until the last reset.
-func (s *ReaderStatsTracker) ReadBytes() (readBytes int64) {
-	return s.readCounter.Load()
+// ReadStatsTracker2 is a simple reader that tracks the number of bytes read.
+type ReaderStatsTracker struct {
+	io.ReadCloser
+	ReadBytes int64
 }
 
-// AvgSpeedBytesPS returns the average speed in bits per second.
-func (s *ReaderStatsTracker) AvgSpeedBytesPS() int64 {
-	return s.agvSpeed.Load()
-}
-
-// Close stops the tracking of read statistics.
-func (s *ReaderStatsTracker) Close() {
-	close(s.done)
-}
-
-func (s *ReaderStatsTracker) run() {
-	speed := newMovingAverageSpeed()
-	lastT := time.Now()
-	var lastN int64 = 0
-
-	go func() {
-		ticker := time.NewTicker(time.Second)
-		for {
-			select {
-			case <-ticker.C:
-				// Update the current stats
-				n, now := s.ReadBytes(), time.Now()
-				speed.EwmaUpdate(n-lastN, now.Sub(lastT))
-				lastN, lastT = n, now
-				s.agvSpeed.Store(int64(math.Round(speed.Speed())))
-			case <-s.done:
-				ticker.Stop()
-				return
-			}
-		}
-	}()
+func (s *ReaderStatsTracker) Read(p []byte) (n int, err error) {
+	n, err = s.ReadCloser.Read(p)
+	s.ReadBytes += int64(n)
+	return n, err
 }
 
 // FmtSpeed formats a speed in a human readable way.
@@ -201,17 +160,6 @@ func splitURI(uri string) (string, string) {
 	return fmt.Sprintf("%s://%s", u.Scheme, u.Host), strings.TrimPrefix(u.Path, "/")
 }
 
-type statsReader struct {
-	counter *atomic.Int64
-	io.ReadCloser
-}
-
-func (r statsReader) Read(p []byte) (n int, err error) {
-	n, err = r.ReadCloser.Read(p)
-	r.counter.Add(int64(n))
-	return
-}
-
 // Inspired by
 // https://github.com/vbauerster/mpb/blob/d30b560650ec806c82029422335904404814e220/decor/speed.go#L69
 func newMovingAverageSpeed() *movingAverageSpeed {
@@ -225,12 +173,16 @@ type movingAverageSpeed struct {
 	zDur    time.Duration
 }
 
-func (d *movingAverageSpeed) Speed() float64 {
+func (d *movingAverageSpeed) SpeedRaw() float64 {
 	// ewma implementation may return 0 before accumulating certain number of samples
 	if v := d.average.Value(); v != 0 {
 		return 1e9 / v
 	}
 	return 0
+}
+
+func (d *movingAverageSpeed) SpeedBytesPS() int64 {
+	return int64(math.Round(d.SpeedRaw()))
 }
 
 func (d *movingAverageSpeed) EwmaUpdate(n int64, dur time.Duration) {
@@ -245,4 +197,36 @@ func (d *movingAverageSpeed) EwmaUpdate(n int64, dur time.Duration) {
 	}
 	d.zDur = 0
 	d.average.Add(durPerByte)
+}
+
+func NewETAEstimator(total int) *ETAEstimator {
+	return &ETAEstimator{
+		total: total,
+		avg:   ewma.NewMovingAverage(),
+	}
+}
+
+// ETAEstimator estimates the remaining time for a task based on the current
+// progress.
+type ETAEstimator struct {
+	total   int
+	current int
+	avg     ewma.MovingAverage
+}
+
+// Add updates the estimator with the number of items processed and the duration
+// taken.
+func (e *ETAEstimator) Add(n int, dur time.Duration) {
+	e.current += n
+	e.avg.Add(float64(n) / dur.Seconds())
+}
+
+// ETA returns the estimated time remaining for the task.
+func (e *ETAEstimator) ETA() time.Duration {
+	if e.current == 0 {
+		return 0
+	}
+	remaining := e.total - e.current
+	eta := time.Duration(float64(remaining) / e.avg.Value() * float64(time.Second))
+	return eta
 }

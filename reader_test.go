@@ -109,10 +109,9 @@ func TestS3PathReader(t *testing.T) {
 }
 
 func TestStatsReader(t *testing.T) {
-	s := ReaderStatsTracker{}
-	r := s.TrackReader(io.NopCloser(strings.NewReader("hello world")))
+	r := TrackReader(io.NopCloser(strings.NewReader("hello world")))
 	b, _ := io.ReadAll(r)
-	assert.Equal(t, len(b), int(s.ReadBytes()))
+	assert.Equal(t, len(b), int(r.ReadBytes))
 }
 
 func TestInnerStatsReader(t *testing.T) {
@@ -129,20 +128,26 @@ func TestInnerStatsReader(t *testing.T) {
 	}
 	assert.Equal(t, totalSize, int64(459800))
 
+	var trackers []*ReaderStatsTracker
+
 	// Test the inner stats reader
-	s := ReaderStatsTracker{}
 	for _, path := range paths {
 		f, err := os.Open(path)
 		require.NoError(t, err)
 		defer f.Close()
-		r := s.TrackReader(f)
+		r := TrackReader(f)
+		trackers = append(trackers, r)
 		gzr, err := gzip.NewReader(r)
 		require.NoError(t, err)
 		_, err = io.Copy(io.Discard, gzr)
 		require.NoError(t, err)
 	}
 
-	assert.Equal(t, totalSize, s.ReadBytes())
+	trackedBytes := int64(0)
+	for _, r := range trackers {
+		trackedBytes += r.ReadBytes
+	}
+	assert.Equal(t, totalSize, trackedBytes)
 }
 
 func newTestS3Client(t *testing.T) *s3.Client {

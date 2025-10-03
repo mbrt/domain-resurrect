@@ -21,7 +21,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/VividCortex/ewma"
 	"github.com/bytedance/sonic"
 	"github.com/parquet-go/parquet-go"
 	"github.com/parquet-go/parquet-go/compress/snappy"
@@ -52,36 +51,45 @@ var bufPool = sync.Pool{
 	},
 }
 
-var statsTracker = NewReadStatsTracker()
-
 // Counts tracks processing statistics
 type Counts struct {
-	Pages    int
-	Skipped  int
-	Emitted  int
-	Duration time.Duration
+	Pages        int
+	Skipped      int
+	Emitted      int
+	Downloaded   int64
+	Uncompressed int64
+	Duration     time.Duration
 }
 
-// Add combines two MapCounts
+// Add combines two Counts
 func (m Counts) Add(other Counts) Counts {
 	return Counts{
-		Pages:    m.Pages + other.Pages,
-		Skipped:  m.Skipped + other.Skipped,
-		Emitted:  m.Emitted + other.Emitted,
-		Duration: m.Duration + other.Duration,
+		Pages:        m.Pages + other.Pages,
+		Skipped:      m.Skipped + other.Skipped,
+		Emitted:      m.Emitted + other.Emitted,
+		Downloaded:   m.Downloaded + other.Downloaded,
+		Uncompressed: m.Uncompressed + other.Uncompressed,
+		Duration:     m.Duration + other.Duration,
+	}
+}
+
+// Sub subtracts other from m
+func (m Counts) Sub(other Counts) Counts {
+	return Counts{
+		Pages:        m.Pages - other.Pages,
+		Skipped:      m.Skipped - other.Skipped,
+		Emitted:      m.Emitted - other.Emitted,
+		Downloaded:   m.Downloaded - other.Downloaded,
+		Uncompressed: m.Uncompressed - other.Uncompressed,
+		Duration:     m.Duration - other.Duration,
 	}
 }
 
 func (m Counts) String() string {
-	return fmt.Sprintf("pages=%d skipped=%d emitted=%d duration=%s",
-		m.Pages, m.Skipped, m.Emitted, FormatDuration(m.Duration))
-}
-
-// AdjustForParallelism adjusts the duration in Counts based on the number of
-// workers.
-func AdjustForParallelism(c Counts, workers int) Counts {
-	c.Duration /= time.Duration(workers)
-	return c
+	return fmt.Sprintf(
+		"pages=%d skipped=%d emitted=%d downloaded=%d uncompressed=%d cpu_time=%s",
+		m.Pages, m.Skipped, m.Emitted, m.Downloaded, m.Uncompressed,
+		FormatDuration(m.Duration))
 }
 
 // FormatDuration returns a human-readable string with hours, minutes, seconds,
@@ -113,36 +121,8 @@ func FormatDuration(d time.Duration) string {
 	}
 }
 
-func NewETAEstimator(total int) *ETAEstimator {
-	return &ETAEstimator{
-		total: total,
-		avg:   ewma.NewMovingAverage(),
-	}
-}
-
-// ETAEstimator estimates the remaining time for a task based on the current
-// progress.
-type ETAEstimator struct {
-	total   int
-	current int
-	avg     ewma.MovingAverage
-}
-
-// Add updates the estimator with the number of items processed and the duration
-// taken.
-func (e *ETAEstimator) Add(n int, dur time.Duration) {
-	e.current += n
-	e.avg.Add(float64(n) / dur.Seconds())
-}
-
-// ETA returns the estimated time remaining for the task.
-func (e *ETAEstimator) ETA() time.Duration {
-	if e.current == 0 {
-		return 0
-	}
-	remaining := e.total - e.current
-	eta := time.Duration(float64(remaining) / e.avg.Value() * float64(time.Second))
-	return eta
+func adjustForParallel(d time.Duration, workers int) time.Duration {
+	return d / time.Duration(workers)
 }
 
 // WATRecord represents the structure of a WAT record
@@ -217,7 +197,8 @@ func readWATpaths(ctx context.Context, pathsURI string) ([]string, error) {
 	}
 	defer file.Close()
 
-	var reader io.Reader = statsTracker.TrackReader(file)
+	tracker := TrackReader(file)
+	var reader io.Reader = tracker
 
 	// Check if file is gzipped
 	if strings.HasSuffix(pathsURI, ".gz") {
@@ -242,7 +223,7 @@ func readWATpaths(ctx context.Context, pathsURI string) ([]string, error) {
 		return nil, fmt.Errorf("error reading paths file: %w", err)
 	}
 
-	slog.Info("Read WAT paths", "count", len(paths), "bytes_read", statsTracker.ReadBytes())
+	slog.Info("Read WAT paths", "count", len(paths), "bytes_read", tracker.ReadBytes)
 	return paths, nil
 }
 
@@ -324,7 +305,7 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 	stats := Counts{}
 	start := time.Now()
 
-	reader, err := w.openWAT(ctx, watPath)
+	reader, readStats, err := w.openWAT(ctx, watPath)
 	if err != nil {
 		return stats, fmt.Errorf("failed to open WAT file: %w", err)
 	}
@@ -367,6 +348,9 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 			}
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return stats, fmt.Errorf("error scanning WAT file: %w", err)
+	}
 
 	// Flush remaining records
 	if err := w.writeBatch(true); err != nil {
@@ -375,22 +359,32 @@ func (w *MapperWorker) Ingest(ctx context.Context, watPath string) (Counts, erro
 
 	// Update processing duration
 	stats.Duration = time.Since(start)
+	stats.Downloaded = readStats.RawBytes()
+	stats.Uncompressed = readStats.UncompressedBytes()
 
-	return stats, scanner.Err()
+	return stats, nil
 }
 
-func (w *MapperWorker) openWAT(ctx context.Context, watPath string) (io.ReadCloser, error) {
+func (w *MapperWorker) openWAT(ctx context.Context, watPath string) (io.ReadCloser, readStats, error) {
+	stats := readStats{}
 	file, err := w.pr.OpenPath(ctx, watPath)
 	if err != nil {
-		return file, fmt.Errorf("failed to open WAT file: %w", err)
+		return file, stats, fmt.Errorf("failed to open WAT file: %w", err)
 	}
-	file = statsTracker.TrackReader(file)
-	// Check if file appears to be gzipped
+	file = TrackReader(file)
+	stats.raw = file.(*ReaderStatsTracker)
+
+	// Wrap with gzip reader if needed
 	if strings.HasSuffix(watPath, ".gz") {
-		// Try to create gzip reader, but fall back to plain file if it fails
-		return gzip.NewReader(file)
+		gzReader, err := gzip.NewReader(file)
+		if err != nil {
+			file.Close()
+			return nil, stats, fmt.Errorf("failed to create gzip reader: %w", err)
+		}
+		stats.uncompressed = TrackReader(gzReader)
+		return stats.uncompressed, stats, nil
 	}
-	return file, nil
+	return file, stats, nil
 }
 
 // writeBatch moves the current batch to allRecords and clears the batch
@@ -501,8 +495,9 @@ func mapPhase(
 	}
 	g.Go(func() error {
 		// Collect results
-		allStats := Counts{}
+		absStats := Counts{}
 		eta := NewETAEstimator(len(watPaths))
+		downSpeed := newMovingAverageSpeed()
 
 		var lastUpdate time.Time
 
@@ -517,29 +512,57 @@ func mapPhase(
 				slog.Error("Error processing file", "fileNum", res.id, "error", res.err)
 				continue
 			}
-			counts := AdjustForParallelism(res.counts, workers)
-			allStats = allStats.Add(counts)
-			eta.Add(1, counts.Duration)
+
+			counts := res.counts
+			absStats = absStats.Add(counts)
+			wallDuration := adjustForParallel(counts.Duration, workers)
+			eta.Add(1, wallDuration)
+			downSpeed.EwmaUpdate(counts.Uncompressed, wallDuration)
 
 			// Log progress every 20 seconds, or at the end.
-			if time.Since(lastUpdate) > 20*time.Second || i == len(watPaths) {
+			elapsed := time.Since(lastUpdate)
+			if elapsed > 20*time.Second || i == len(watPaths) {
+				compressRatio := 100 * (1 - (float64(absStats.Downloaded) / float64(absStats.Uncompressed)))
 				slog.Info("Map progress",
 					"completed", i,
 					"total", len(watPaths),
-					"stats", allStats.String(),
-					"bytes_read", statsTracker.ReadBytes(),
-					"read_speed", FmtSpeed(statsTracker.AvgSpeedBytesPS()),
+					"stats", absStats.String(),
+					"down_speed", FmtSpeed(downSpeed.SpeedBytesPS()),
+					"compress_ratio", fmt.Sprintf("%.2f%%", compressRatio),
+					"wall_time", FormatDuration(adjustForParallel(absStats.Duration, workers)),
 					"eta", FormatDuration(eta.ETA()),
 				)
 				lastUpdate = time.Now()
 			}
 		}
-		slog.Info("Map phase completed", "stats", allStats.String())
+		slog.Info("Map phase completed",
+			"stats", absStats.String(),
+			"wall_time", FormatDuration(adjustForParallel(absStats.Duration, workers)),
+		)
 		return nil
 	})
 
 	// Wait for all goroutines to finish
 	return g.Wait()
+}
+
+type readStats struct {
+	raw          *ReaderStatsTracker
+	uncompressed *ReaderStatsTracker
+}
+
+func (r readStats) RawBytes() int64 {
+	if r.raw == nil {
+		return 0
+	}
+	return r.raw.ReadBytes
+}
+
+func (r readStats) UncompressedBytes() int64 {
+	if r.uncompressed == nil {
+		return 0
+	}
+	return r.uncompressed.ReadBytes
 }
 
 // setupLogging configures slog to write to both stderr and the specified log file
