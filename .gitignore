@@ -3,3 +3,5 @@ __pycache__/
 .venv
 data/
 logs/
+mapper
+__debug_bin*
