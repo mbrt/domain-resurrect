@@ -9,7 +9,7 @@ cd "${ROOT_DIR}"
 # Map
 go run . --out=testdata/map \
     --prefix=$(pwd)/testdata \
-    --tmp=testdata/map \
+    --out=testdata/map \
     --wat-paths=testdata/data/wat.paths.gz
 
 # Reduce

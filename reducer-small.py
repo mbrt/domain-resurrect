@@ -61,7 +61,7 @@ def aggregate(out: Path, tmp: Path) -> None:
     log.info(f"[aggregate] done")
 
 
-def page_rank(out: Path) -> None:
+def page_rank(out: Path, n_iter: int) -> None:
     log.info(f"[page_rank] start")
 
     out.mkdir(parents=True, exist_ok=True)
@@ -75,18 +75,24 @@ def page_rank(out: Path) -> None:
     N = nodes.select(pl.len()).collect().item()
     log.info(f"[page_rank] N={N}")
 
+    damping = 0.85
+    rank_file = out / "ranks.parquet"
+
     # Out-degree
     outdeg = (
         edges.group_by("src_dom")
         .agg(pl.col("count").sum().alias("out_weight"))
     )
 
-    damping = 0.85
-    n_iter = 10
-    rank_file = out / "ranks.parquet"
-
     # Initialize ranks to uniform
-    nodes.with_columns(rank=pl.lit(1.0 / N)).sink_parquet(rank_file)
+    ranks = (
+        nodes
+        .join(outdeg, left_on="node", right_on="src_dom", how="left")
+        .fill_null(0)
+        .with_columns(pl.lit(1.0 / N).alias("rank"))
+        .select(["node", "out_weight", "rank"])
+    )
+    ranks.sink_parquet(rank_file)
 
     with make_progress() as progress:
         for i in progress.track(
@@ -99,7 +105,6 @@ def page_rank(out: Path) -> None:
             # Contributions
             contribs = (
                 edges.join(ranks, left_on="src_dom", right_on="node")
-                .join(outdeg, on="src_dom")
                 .with_columns(
                     (
                         pl.col("rank") * pl.col("count") /
@@ -109,26 +114,44 @@ def page_rank(out: Path) -> None:
                 .group_by("tgt_dom")
                 .agg(pl.sum("contrib").alias("rank"))
                 .rename({"tgt_dom": "node"})
+                .select(["node", "rank"])
             )
             # New ranks
-            new_ranks = contribs.with_columns(
-                (((1 - damping) / N) + damping * pl.col("rank")).alias("rank")
+            new_ranks = (
+                ranks
+                .join(contribs, on="node", how="left")
+                .with_columns(
+                    (damping * pl.col("rank") + (1 - damping) / N).alias("rank")
+                )
+                .fill_null(1 - damping / N)
+                .cast({"out_weight": pl.Int64})
+                .select(["node", "out_weight", "rank"])
             )
 
             if i == 0:
                 log.info("[page_rank] plan:\n" +
-                         new_ranks.explain(engine='streaming'))
+                         new_ranks.explain(engine="streaming"))
 
             # Overwrite parquet
             tmp_file = rank_file.with_suffix(".tmp")
-            new_ranks.sink_parquet(tmp_file)
+            new_ranks.sink_parquet(tmp_file, compression="snappy", engine="streaming")
             os.replace(tmp_file, rank_file)  # atomic replace
 
     log.info(f"[page_rank] sorting")
-    ranks = pl.scan_parquet(rank_file)
-    ranks = ranks.sort("rank", descending=True)
+    all_nodes = pl.scan_parquet(rank_file)
+    ranked = (
+        all_nodes
+        .join(outdeg, left_on="node", right_on="src_dom", how="left")
+        .fill_null(0)
+        .sort("rank", descending=True)
+        .rename({"rank": "score", "node": "domain"})
+        .with_columns(
+            pl.arange(1, pl.len() + 1).alias("rank")
+        )
+        .select(["domain", "out_weight", "score", "rank"])
+    )
     tmp_file = rank_file.with_suffix(".tmp")
-    ranks.sink_parquet(tmp_file)
+    ranked.sink_parquet(tmp_file)
     os.replace(tmp_file, rank_file)
 
     log.info(f"[page_rank] done")
@@ -137,10 +160,11 @@ def page_rank(out: Path) -> None:
 @click.command()
 @click.option('--out-dir', required=True, type=click.Path(), help='Output directory')
 @click.option('--in-dir', default='/tmp/domres/map', type=click.Path(), help='Input directory')
-def main(out_dir: str, in_dir: str) -> None:
+@click.option('--iters', default=10, type=int, help='Number of PageRank iterations')
+def main(out_dir: str, in_dir: str, iters: int) -> None:
     try:
         aggregate(Path(out_dir), Path(in_dir))
-        page_rank(Path(out_dir))
+        page_rank(Path(out_dir), iters)
     except Exception as e:
         log.error(f"error: {e}")
         sys.exit(1)

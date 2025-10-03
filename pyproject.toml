@@ -20,5 +20,10 @@ dependencies = [
     "dnspython>=2.8.0",
 ]
 
+[project.optional-dependencies]
+test = [
+    "pytest>=8.4.2",
+]
+
 [tool.uv]
 link-mode = "symlink"

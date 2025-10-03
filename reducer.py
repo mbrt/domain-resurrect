@@ -224,7 +224,7 @@ def page_rank_iter(out_dir: Path, shards: int, num_nodes: int, iter_num: int) ->
                 nodes = nodes.with_columns(rank=pl.lit(1.0 / num_nodes))
 
             contribs = (
-                edges.join(nodes, left_on="src_dom", right_on="node")
+                edges
                 .join(nodes, left_on="src_dom", right_on="node")
                 .with_columns(
                     (pl.col("rank") * pl.col("count") / pl.col("out_weight")).alias("contrib"),
