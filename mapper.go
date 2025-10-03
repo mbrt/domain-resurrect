@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -11,11 +12,13 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -344,7 +347,7 @@ type mapResult struct {
 }
 
 // mapPhase processes multiple WAT files in parallel
-func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limit int) error {
+func mapPhase(ctx context.Context, watPaths []string, tmpDir string, workers int, prefix string, limit int) error {
 	// Apply limit if specified
 	if limit > 0 && limit < len(watPaths) {
 		watPaths = watPaths[:limit]
@@ -356,6 +359,9 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 	}
 	chanSize := workers * 2
 
+	// Ensure prefix ends with /
+	prefix = strings.TrimSuffix(prefix, "/") + "/"
+
 	slog.Info("Starting map phase", "files", len(watPaths), "workers", workers)
 
 	// Create tmp directory
@@ -365,10 +371,6 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 
 	jobs := make(chan mapJob, chanSize)
 	results := make(chan mapResult, chanSize)
-
-	// Global context
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
@@ -404,11 +406,13 @@ func mapPhase(watPaths []string, tmpDir string, workers int, prefix string, limi
 
 			for job := range jobs {
 				if err := ctx.Err(); err != nil {
+					slog.Info("Worker shutting down gracefully", "worker", j)
 					return err // Early exit
 				}
 				counts, err := mapper.Ingest(ctx, job.path)
 				results <- mapResult{counts: counts, id: j, err: err}
 			}
+			slog.Info("Worker completed processing", "worker", j)
 			return nil
 		})
 	}
@@ -470,17 +474,29 @@ func run() error {
 		defer pprof.StopCPUProfile()
 	}
 
-	// Ensure prefix ends with /
-	prefixStr := strings.TrimSuffix(*prefix, "/") + "/"
+	// Set up signal handling for graceful shutdown
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Channel to receive OS signals
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+
+	// Start signal handler goroutine
+	go func() {
+		sig := <-sigChan
+		slog.Info("Received signal, initiating graceful shutdown", "signal", sig)
+		cancel()
+	}()
 
 	// Read WAT paths
-	paths, err := readWATpaths(context.Background(), *watPaths)
+	paths, err := readWATpaths(ctx, *watPaths)
 	if err != nil {
 		return fmt.Errorf("failed to read WAT paths: %w", err)
 	}
 
 	// Run map phase
-	if err := mapPhase(paths, *tmp, *workers, prefixStr, *limit); err != nil {
+	if err := mapPhase(ctx, paths, *tmp, *workers, *prefix, *limit); err != nil {
 		return fmt.Errorf("map phase failed: %w", err)
 	}
 
@@ -489,8 +505,14 @@ func run() error {
 
 func main() {
 	flag.Parse()
+
 	if err := run(); err != nil {
-		slog.Error("Failed", "error", err)
+		if errors.Is(err, context.Canceled) {
+			slog.Info("Application shut down gracefully")
+			slog.Error("Interrupted")
+		} else {
+			slog.Error("Failed", "error", err)
+		}
 		os.Exit(1)
 	}
 }
