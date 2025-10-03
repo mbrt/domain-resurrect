@@ -64,7 +64,9 @@ def init_logs(verbose: bool, log_file: str | None) -> None:
 
 
 class DataFrameIO(Protocol):
-    def save(self, df: pl.LazyFrame, name: str, shard_by: str | None = None) -> None: ...
+    def save(self, df: pl.LazyFrame, name: str,
+             shard_by: str | None = None) -> None: ...
+
     def load(self, name: str, shard: int | None = None) -> pl.LazyFrame: ...
     def delete(self, name: str, shard: int | None = None) -> None: ...
     def rename(self, old_name: str, new_name: str) -> None: ...
@@ -79,11 +81,11 @@ class PartitionedIO:
         self.shard = shard
 
     def save(
-            self,
-            df: pl.LazyFrame,
-            name: str,
-            shard_by: str | None = None,
-        ) -> None:
+        self,
+        df: pl.LazyFrame,
+        name: str,
+        shard_by: str | None = None,
+    ) -> None:
         if shard_by is None:
             self._save_shard(df, name)
             return
@@ -114,7 +116,7 @@ class PartitionedIO:
         if shard is None:
             self._delete_all(name)
         else:
-           self._delete_shard(name)
+            self._delete_shard(name)
 
     def rename(self, old_name: str, new_name: str) -> None:
         old_path = self.base_path / old_name
@@ -193,7 +195,7 @@ def shuffle(out_dir: Path, in_dir: Path, shards: int) -> None:
 def reduce_edges_one(base_dir: Path, num_shards: int, shard: int) -> None:
     log.info(f"[reduce_edges] {shard=}")
     dfio = PartitionedIO(base_dir, num_shards=num_shards, shard=shard)
-    map_df = dfio._load_shard("edges_shuf")
+    map_df = dfio.load("edges_shuf", shard=shard)
     edges = (
         map_df.group_by("src_dom", "tgt_dom")
         .agg(pl.col("count").sum().alias("count"))
@@ -204,12 +206,7 @@ def reduce_edges_one(base_dir: Path, num_shards: int, shard: int) -> None:
     dfio.delete("edges_shuf", shard=shard)
 
 
-def shuffle_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
-    log.info(f"[shuffle_nodes] {shard=}")
-    dfio = PartitionedIO(base_dir, num_shards=num_shards, shard=shard)
-    edges = dfio.load("edges", shard=shard)
-    # Compute nodes for each shard. It's important to re-shard nodes, as target
-    # domains may be in different shards.
+def nodes_from_edges(edges: pl.LazyFrame) -> pl.LazyFrame:
     nodes = (
         pl.concat([
             edges.select("src_dom").rename({"src_dom": "node"}),
@@ -217,16 +214,22 @@ def shuffle_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
         ])
         .unique()
     )
+    return nodes
+
+
+def shuffle_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
+    log.info(f"[shuffle_nodes] {shard=}")
+    dfio = PartitionedIO(base_dir, num_shards=num_shards, shard=shard)
+    edges = dfio.load("edges", shard=shard)
+    # Compute nodes for each shard. It's important to re-shard nodes, as target
+    # domains may be in different shards.
+    nodes = nodes_from_edges(edges)
     dfio.save(nodes, "nodes_shuf", shard_by="node")
 
 
-def reduce_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
-    log.info(f"[reduce_nodes] {shard=}")
-    dfio = PartitionedIO(base_dir, num_shards=num_shards, shard=shard)
-    edges = dfio.load("edges", shard=shard)
-    nodes_shuf = dfio.load("nodes_shuf", shard=shard)
-    nodes = (
-        nodes_shuf
+def compute_out_weights(nodes: pl.LazyFrame, edges: pl.LazyFrame) -> pl.LazyFrame:
+    out_weights = (
+        nodes
         .join(edges, left_on="node", right_on="src_dom", how="left")
         .group_by("node")
         .agg(
@@ -235,6 +238,15 @@ def reduce_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
         )
         .sort("node")
     )
+    return out_weights
+
+
+def reduce_nodes_one(base_dir: Path, num_shards: int, shard: int) -> None:
+    log.info(f"[reduce_nodes] {shard=}")
+    dfio = PartitionedIO(base_dir, num_shards=num_shards, shard=shard)
+    edges = dfio.load("edges", shard=shard)
+    nodes_shuf = dfio.load("nodes_shuf", shard=shard)
+    nodes = compute_out_weights(nodes_shuf, edges)
     dfio.save(nodes, "nodes")
     # Clean up tmp files
     dfio.delete("nodes_shuf", shard=shard)
@@ -267,18 +279,18 @@ def reduce(out_dir: Path, shards: int) -> None:
 def weighted_edges(edges: pl.LazyFrame) -> pl.LazyFrame:
     """Convert edge counts to weights."""
     out_degree = (
-        edges.group_by("source")
+        edges.group_by("src_dom")
         .agg(pl.sum("count").alias("out_degree"))
-        .select(["source", "out_degree"])
+        .select(["src_dom", "out_degree"])
     )
     edges = (
         edges
-        .join(out_degree, left_on="source", right_on="source")
+        .join(out_degree, left_on="src_dom", right_on="src_dom")
         .with_columns(
             (pl.col("count") / pl.col("out_degree"))
             .alias("weight")
         )
-        .select(["source", "target", "weight"])
+        .select(["src_dom", "tgt_dom", "weight"])
     )
     return edges
 
@@ -290,24 +302,24 @@ def compute_contribs(
     """Perform one iteration of a biased PageRank algorithm.
 
     Args:
-        edges: LazyFrame with columns source, target, weight
+        edges: LazyFrame with columns src_dom, tgt_dom, weight
         nodes: LazyFrame with columns node, score, bias
 
     Returns:
-        LazyFrame with columns target, contrib
+        LazyFrame with columns tgt_dom, contrib
     """
     # Compute the out-degree (sum of weights) for each source node
     contribs = (
         edges
-        .join(nodes, left_on="source", right_on="node")
+        .join(nodes, left_on="src_dom", right_on="node")
         .with_columns(
             (
                 pl.col("weight") * pl.col("score")
             ).alias("contrib")
         )
-        .group_by("target")
+        .group_by("tgt_dom")
         .agg(pl.sum("contrib").alias("contrib"))
-        .select(["target", "contrib"])
+        .select(["tgt_dom", "contrib"])
     )
     return contribs
 
@@ -321,7 +333,7 @@ def update_scores(
 
     Args:
         nodes: LazyFrame with columns node, bias
-        contribs: LazyFrame with columns target, contrib
+        contribs: LazyFrame with columns tgt_dom, contrib
         damping: damping factor
 
     Returns:
@@ -329,12 +341,12 @@ def update_scores(
     """
     # Contributions may have multiple entries per target, sum them up
     contribs = (
-        contribs.group_by("target")
+        contribs.group_by("tgt_dom")
         .agg(pl.col("contrib").sum().alias("contrib"))
     )
     updated = (
         nodes
-        .join(contribs, left_on="node", right_on="target", how="left")
+        .join(contribs, left_on="node", right_on="tgt_dom", how="left")
         .with_columns(
             (
                 damping * pl.col("contrib").fill_null(strategy="zero") +
@@ -347,14 +359,18 @@ def update_scores(
     return updated
 
 
-def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: Path) -> None:
-    log.info(f"[anti_trust] prepare, {shards=}, {untrusted_file=}")
+def add_anti_trust_bias(nodes: pl.LazyFrame, untrusted: pl.LazyFrame) -> tuple[pl.LazyFrame, float]:
+    """Add initial bias and score based on untrusted domains.
 
-    untrusted = pl.scan_parquet(untrusted_file)
-    dfio = PartitionedIO(out_dir, shards)
-    nodes = dfio.load("nodes")
+    Args:
+        nodes: LazyFrame with columns node
+        untrusted: LazyFrame with column domain
 
-    # Start by setting initial scores and bias
+    Returns:
+        A tuple with:
+        pl.LazyFrame: LazyFrame with columns node, score, bias
+        float: sum of untrusted counts
+    """
     untrusted = (
         untrusted
         .with_columns(pl.lit(1.0).alias("untrusted"))
@@ -378,7 +394,20 @@ def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: Path) -> None
         )
         .select(["node", "score", "bias"])
     )
+    return scored, 1.0 / N
+
+
+def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: Path) -> float:
+    log.info(f"[anti_trust] prepare, {shards=}, {untrusted_file=}")
+
+    untrusted = pl.scan_parquet(untrusted_file)
+    dfio = PartitionedIO(out_dir, shards)
+    nodes = dfio.load("nodes")
+
+    # Start by setting initial scores and bias
+    scored, bias = add_anti_trust_bias(nodes, untrusted)
     dfio.save(scored, "nodes_anti_trust", shard_by="node")
+    log.info(f"[anti_trust] initial bias {bias=}")
 
     # We also need to reverse the edges and shuffle them by source
     log.info(f"[anti_trust] shuffling edges")
@@ -389,9 +418,10 @@ def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: Path) -> None
     )
     dfio.save(reversed_edges, "edges_anti_trust", shard_by="src_dom")
     log.info(f"[anti_trust] prepare done")
+    return bias
 
 
-def anti_trust_iter(out_dir: Path, shards: int) -> None:
+def anti_trust_iter(out_dir: Path, shards: int, damping: float) -> None:
     with make_progress() as progress:
         for shard in progress.track(range(shards), description="computing contribs"):
             dfio = PartitionedIO(out_dir, shards, shard=shard)
@@ -407,7 +437,7 @@ def anti_trust_iter(out_dir: Path, shards: int) -> None:
             dfio = PartitionedIO(out_dir, shards, shard=shard)
             contribs = dfio.load("contribs", shard=shard)
             nodes = dfio.load("nodes_anti_trust", shard=shard)
-            updated = update_scores(nodes, contribs)
+            updated = update_scores(nodes, contribs, damping)
             dfio.save(updated, "nodes_anti_trust_new")
 
         # Clean up contribs and rotate nodes
@@ -416,8 +446,14 @@ def anti_trust_iter(out_dir: Path, shards: int) -> None:
         dfio.delete("contribs")
 
 
-def anti_trust(out_dir: Path, untrusted: Path, shards: int, n_iter: int) -> None:
-    prepare_anti_trust(out_dir, shards, untrusted)
+def anti_trust(
+        out_dir: Path,
+        untrusted: Path,
+        shards: int,
+        n_iter: int,
+        damping: float = 0.85,
+) -> float:
+    bias = prepare_anti_trust(out_dir, shards, untrusted)
 
     log.info(f"[anti_trust] start iterations, {n_iter=}")
     with make_progress() as progress:
@@ -425,9 +461,13 @@ def anti_trust(out_dir: Path, untrusted: Path, shards: int, n_iter: int) -> None
             range(n_iter), description="running anti_trust pass",
         ):
             log.info(f"[anti_trust] iteration {i+1}/{n_iter}")
-            anti_trust_iter(out_dir, shards)
+            anti_trust_iter(out_dir, shards, damping=0.85)
 
-    log.info(f"[anti_trust] done")
+    min_spam_score = bias * (1 - damping)
+    log.info(f"[anti_trust] done: min_spam_score={min_spam_score}")
+
+    # TODO: use the bias value to adjust trust scores
+    return min_spam_score
 
 
 def add_trust_score(
@@ -456,15 +496,19 @@ def add_trust_score(
         .collect().item()
     )
     log.info(f"[trust_rank] trust {tot_score=}, {num_unscored=}")
+
     # Assign 85% of the trust score to the trusted set and split the rest over
     # all unscored
-    min_score = (1.0 - trusted_ratio) / num_unscored if num_unscored > 0 else 0.0
-
+    min_score = (
+        (1.0 - trusted_ratio) /
+        num_unscored if num_unscored > 0 else 0.0
+    )
     scored = (
         not_norm
         .fill_null(min_score)
         .with_columns(
-            (pl.col("trust_score") / tot_score * trusted_ratio).alias("trust_score"),
+            (pl.col("trust_score") / tot_score *
+             trusted_ratio).alias("trust_score"),
         )
     )
     return scored
@@ -541,7 +585,8 @@ def sort_ranks(out_dir: Path, shards: int) -> None:
 @click.option('--out-dir', required=True, type=click.Path(), help='Output directory')
 @click.option('--shards', default=128, type=int, help='Number of shards')
 @click.option('--phase', default='all',
-              type=click.Choice(['all', 'shuffle', 'reduce', 'anti_trust', 'trust_rank']),
+              type=click.Choice(['all', 'shuffle', 'reduce',
+                                'anti_trust', 'trust_rank']),
               help='Phase to run')
 @click.option('--untrusted', type=click.Path(), help='Untrusted domains file')
 @click.option('--trusted', type=click.Path(), help='Trusted domains file')
@@ -569,11 +614,13 @@ def main(
             reduce(Path(out_dir), shards)
         if phase in ('all', 'anti_trust'):
             if untrusted is None:
-                raise ValueError("untrusted file is required for anti_trust phase")
+                raise ValueError(
+                    "untrusted file is required for anti_trust phase")
             anti_trust(Path(out_dir), Path(untrusted), shards, iters)
         if phase in ('all', 'trust_rank'):
             if trusted is None:
-                raise ValueError("trusted file is required for trust_rank phase")
+                raise ValueError(
+                    "trusted file is required for trust_rank phase")
             trust_rank(Path(out_dir), Path(trusted), shards, iters)
             sort_ranks(Path(out_dir), shards)
 
