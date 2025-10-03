@@ -295,7 +295,7 @@ def weighted_edges(edges: pl.LazyFrame) -> pl.LazyFrame:
     return edges
 
 
-def compute_anti_contribs(
+def compute_spamicity_contribs(
     edges: pl.LazyFrame,
     nodes: pl.LazyFrame,
 ) -> pl.LazyFrame:
@@ -324,7 +324,7 @@ def compute_anti_contribs(
     return contribs
 
 
-def update_anti_scores(
+def update_spamicity_scores(
     nodes: pl.LazyFrame,
     contribs: pl.LazyFrame,
     damping: float = 0.85,
@@ -360,7 +360,7 @@ def update_anti_scores(
     return updated
 
 
-def add_anti_trust_bias(nodes: pl.LazyFrame, untrusted: pl.LazyFrame) -> tuple[pl.LazyFrame, float]:
+def add_spamicity_bias(nodes: pl.LazyFrame, untrusted: pl.LazyFrame) -> tuple[pl.LazyFrame, float]:
     """Add initial bias and score based on untrusted domains.
 
     Args:
@@ -374,6 +374,7 @@ def add_anti_trust_bias(nodes: pl.LazyFrame, untrusted: pl.LazyFrame) -> tuple[p
     """
     untrusted = (
         untrusted
+        .select(["domain"])
         .with_columns(pl.lit(1.0).alias("untrusted"))
     )
     not_norm = (
@@ -386,83 +387,83 @@ def add_anti_trust_bias(nodes: pl.LazyFrame, untrusted: pl.LazyFrame) -> tuple[p
         not_norm.select(["untrusted"]).sum()
         .collect().item()
     )
-    log.info(f"[anti_trust] normalizing nodes {N=}")
+    log.info(f"[spamicity] normalizing nodes {N=}")
     scored = (
         not_norm
         .with_columns(
             (pl.col("untrusted") / N).alias("score"),
             (pl.col("untrusted") / N).alias("bias"),
         )
-        .select(["node", "score", "bias"])
+        .drop("untrusted")
     )
     return scored, 1.0 / N
 
 
-def prepare_anti_trust(out_dir: Path, shards: int, untrusted_file: Path) -> float:
-    log.info(f"[anti_trust] prepare, {shards=}, {untrusted_file=}")
+def prepare_spamicity(out_dir: Path, shards: int, untrusted_file: Path) -> float:
+    log.info(f"[spamicity] prepare, {shards=}, {untrusted_file=}")
 
     untrusted = pl.scan_parquet(untrusted_file)
     dfio = PartitionedIO(out_dir, shards)
     nodes = dfio.load("nodes")
 
     # Start by setting initial scores and bias
-    scored, bias = add_anti_trust_bias(nodes, untrusted)
-    dfio.save(scored, "nodes_anti_trust", shard_by="node")
-    log.info(f"[anti_trust] initial bias {bias=}")
+    scored, bias = add_spamicity_bias(nodes, untrusted)
+    dfio.save(scored, "nodes_spamicity", shard_by="node")
+    log.info(f"[spamicity] initial bias {bias=}")
 
     # We also need to reverse the edges and shuffle them by source
-    log.info(f"[anti_trust] shuffling edges")
+    log.info(f"[spamicity] shuffling edges")
     edges = dfio.load("edges")
     reversed_edges = (
         edges
         .rename({"src_dom": "tgt_dom", "tgt_dom": "src_dom"})
     )
-    dfio.save(reversed_edges, "edges_anti_trust", shard_by="src_dom")
-    log.info(f"[anti_trust] prepare done")
+    dfio.save(reversed_edges, "edges_spamicity", shard_by="src_dom")
+    log.info(f"[spamicity] prepare done")
     return bias
 
 
-def anti_trust_iter(out_dir: Path, shards: int, damping: float) -> None:
+def spamicity_iter(out_dir: Path, shards: int, damping: float) -> None:
     with make_progress() as progress:
         for shard in progress.track(range(shards), description="computing contribs"):
             dfio = PartitionedIO(out_dir, shards, shard=shard)
-            edges = dfio.load("edges_anti_trust", shard=shard)
-            nodes = dfio.load("nodes_anti_trust", shard=shard)
-            contribs = compute_anti_contribs(edges, nodes)
-            dfio.save(contribs, "contribs", shard_by="target")
+            edges = dfio.load("edges_spamicity", shard=shard)
+            nodes = dfio.load("nodes_spamicity", shard=shard)
+            contribs = compute_spamicity_contribs(edges, nodes)
+            dfio.save(contribs, "contribs", shard_by="tgt_dom")
 
         for shard in progress.track(range(shards), description="updating scores"):
             dfio = PartitionedIO(out_dir, shards, shard=shard)
             contribs = dfio.load("contribs", shard=shard)
-            nodes = dfio.load("nodes_anti_trust", shard=shard)
-            updated = update_anti_scores(nodes, contribs, damping)
-            dfio.save(updated, "nodes_anti_trust_new")
+            nodes = dfio.load("nodes_spamicity", shard=shard)
+            updated = update_spamicity_scores(nodes, contribs, damping)
+            dfio.save(updated, "nodes_spamicity_new")
 
         # Clean up contribs and rotate nodes
         dfio = PartitionedIO(out_dir, shards)
-        dfio.rename("nodes_anti_trust_new", "nodes_anti_trust")
+        dfio.rename("nodes_spamicity_new", "nodes_spamicity")
         dfio.delete("contribs")
 
 
-def anti_trust(
+def spamicity(
         out_dir: Path,
         untrusted: Path,
         shards: int,
         n_iter: int,
         damping: float = 0.85,
 ) -> float:
-    bias = prepare_anti_trust(out_dir, shards, untrusted)
+    bias = prepare_spamicity(out_dir, shards, untrusted)
 
-    log.info(f"[anti_trust] start iterations, {n_iter=}")
+    log.info(f"[spamicity] start iterations, {n_iter=}")
     with make_progress() as progress:
         for i in progress.track(
-            range(n_iter), description="running anti_trust pass",
+            range(n_iter), description="running spamicity pass",
         ):
-            log.info(f"[anti_trust] iteration {i+1}/{n_iter}")
-            anti_trust_iter(out_dir, shards, damping=0.85)
+            log.info(f"[spamicity] iteration {i+1}/{n_iter}")
+            spamicity_iter(out_dir, shards, damping=0.85)
 
     min_spam_score = bias * (1 - damping)
-    log.info(f"[anti_trust] done: min_spam_score={min_spam_score}")
+    log.info(f"[spamicity] done: min_spam_score={min_spam_score}")
 
     # TODO: use the bias value to adjust trust scores
     return min_spam_score
@@ -512,31 +513,31 @@ def add_trust_score(
     return scored
 
 
-def normalize_anti_trust_score(nodes: pl.LazyFrame) -> pl.LazyFrame:
+def normalize_spamicity_score(nodes: pl.LazyFrame) -> pl.LazyFrame:
     nodes = (
         nodes
         .with_columns(
-            pl.col("anti_trust_score")
+            pl.col("spamicity_score")
             .clip(lower_bound=0)
         )
     )
     bounds = (
         nodes.select(
-            pl.col("anti_trust_score").min().alias("min"),
-            pl.col("anti_trust_score").max().alias("max"),
+            pl.col("spamicity_score").min().alias("min"),
+            pl.col("spamicity_score").max().alias("max"),
         )
         .collect()
     )
     min_score, max_score = bounds["min"][0], bounds["max"][0]
     score_range = max_score - min_score
-    log.info(f"[trust_rank] anti_trust ({min_score=}, {max_score=})")
+    log.info(f"[trust_rank] spamicity ({min_score=}, {max_score=})")
 
     # Normalize to [0, 1]
     normalized = (
         nodes
         .with_columns(
-            (pl.col("anti_trust_score") / score_range + min_score)
-            .alias("anti_trust_score"),
+            (pl.col("spamicity_score") / score_range + min_score)
+            .alias("spamicity_score"),
         )
     )
     return normalized
@@ -548,18 +549,18 @@ def prepare_trust(out_dir: Path, shards: int, trusted_file: Path) -> None:
     trusted = pl.scan_parquet(trusted_file)
     dfio = PartitionedIO(out_dir, shards)
     nodes = (
-        dfio.load("nodes_anti_trust")
-        .rename({"score": "anti_trust_score"})
+        dfio.load("nodes_spamicity")
+        .rename({"score": "spamicity_score"})
     )
 
     trust_scored = add_trust_score(nodes, trusted)
-    normalized = normalize_anti_trust_score(trust_scored)
+    normalized = normalize_spamicity_score(trust_scored)
 
     scored = (
         normalized
         .rename({
             "trust_score": "score",
-            "anti_trust_score": "spamicity",
+            "spamicity_score": "spamicity",
         })
         .with_columns(
             pl.col("score").alias("bias"),
@@ -584,7 +585,7 @@ def sort_ranks(out_dir: Path, shards: int) -> None:
 @click.option('--shards', default=128, type=int, help='Number of shards')
 @click.option('--phase', default='all',
               type=click.Choice(['all', 'shuffle', 'reduce',
-                                'anti_trust', 'trust_rank']),
+                                'spamicity', 'trust_rank']),
               help='Phase to run')
 @click.option('--untrusted', type=click.Path(), help='Untrusted domains file')
 @click.option('--trusted', type=click.Path(), help='Trusted domains file')
@@ -610,11 +611,11 @@ def main(
             shuffle(Path(out_dir), Path(in_dir), shards)
         if phase in ('all', 'reduce'):
             reduce(Path(out_dir), shards)
-        if phase in ('all', 'anti_trust'):
+        if phase in ('all', 'spamicity'):
             if untrusted is None:
                 raise ValueError(
-                    "untrusted file is required for anti_trust phase")
-            anti_trust(Path(out_dir), Path(untrusted), shards, iters)
+                    "untrusted file is required for spamicity phase")
+            spamicity(Path(out_dir), Path(untrusted), shards, iters)
         if phase in ('all', 'trust_rank'):
             if trusted is None:
                 raise ValueError(
