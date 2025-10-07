@@ -605,13 +605,14 @@ def compute_trust_contribs(
     Returns:
         LazyFrame with columns tgt_dom, contrib
     """
+    max_spam_penalty = 1.0 - spam_weight
     contribs = (
         edges
         .join(nodes, left_on="src_dom", right_on="node")
         .with_columns(
             (
                 pl.col("score") * pl.col("count") / pl.col("out_weight")
-                * (1.0 - spam_weight * pl.col("spamicity"))
+                * (1.0 - (max_spam_penalty * pl.col("spamicity")))
             )
             .alias("contrib"),
         )
