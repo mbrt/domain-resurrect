@@ -2,7 +2,7 @@ __pycache__/
 .env
 .venv
 /data/
-logs/
-mapper
+/logs/
+/mapper
 __debug_bin*
 .aws-sam
