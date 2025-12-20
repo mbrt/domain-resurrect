@@ -1,5 +1,7 @@
 # domain-resurrect
 
+This is the code for blog post: [Resurrecting valuable expired domains](https://blog.mbrt.dev/posts/domain-resurrect/).
+
 ## Test locally
 
 To test locally, download some WAT files from CommonCrawl into the `data`
